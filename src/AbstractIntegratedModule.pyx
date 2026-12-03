@@ -519,7 +519,7 @@ def _to_array(a):
         a = a.detach().cpu().numpy()
     a = np.asarray(a)
     if a.dtype == object:
-        raise ValueError("object-dtype arrays are not supported")
+        raise ValueError("[!] object-dtype arrays are not supported")
     return a
 
 
@@ -649,7 +649,7 @@ def save_memory(db_path, memory_name, label_csv, X, Y, task, label_map, feature_
         if config is not None:
             config_dict = asdict(config)
 
-            # Convert numpy arrays to standard lists so json.dumps works natively
+            # Converted numpy arrays to standard lists so json.dumps works natively
             config_dict["mean"] = config_dict["mean"].tolist()
             config_dict["std"] = config_dict["std"].tolist()
 
@@ -4638,8 +4638,8 @@ class Dense:
                 f'Its input_size must equal the previous layer\'s output_size.')
         if not self._warned_fit:
             what = 'truncating' if n > self.input_size else 'zero-padding'
-            print(f'[⚠️] Dense: input has {n} features but the first layer expects '
-                  f'{self.input_size} - {what} This is a harmless warning -> (weights are left untouched).')
+            print(f'[>] Dense: input has {n} features but the first layer expects '
+                  f'{self.input_size} - {what}, This is a harmless warning -> (weights are left untouched).')
             self._warned_fit = True
         if n > self.input_size:
             return x[:, :self.input_size]
@@ -9993,7 +9993,7 @@ class ModelStorage:
                 result = c.fetchone()
                 conn.close()
 
-                print(f'[+] Retrieved Agent ID of {memory_name}: result: {result}')
+                print(f'[+] Retrieved Agent ID of {memory_name}: total results length: {len(result)}')
             
                 if result:
                     return json.loads(result[0])
@@ -14109,7 +14109,8 @@ class IntegratedPipeline:
         all_none = titles is None and rules is None and label_map is None and input_dim is None and num_classes is None
 
         if all_none:
-            raise ValueError('[>] All samples are missing, Cannot initialize MLP Model!')
+            raise ValueError('[>] All samples are missing, cannot initialize MLP Model!')
+        
 
         if titles is not None and rules is not None and label_map is not None:
             if num_classes is None or input_dim is None:
@@ -14554,7 +14555,7 @@ class IntegratedPipeline:
         if self.distribution:
             self.distribution.stop()
         
-        print("✅ Async shutdown complete")
+        print("[✅] Async shutdown complete")
     
     async def shutdown(self):
         if self.distribution:
@@ -14955,7 +14956,7 @@ class IntegratedPipeline:
                     return output
 
                 else:
-                    if i < 3: 
+                    if i < 2: 
                         print('🔄 No Matching Memory!')
                     return None     
         else:
@@ -15067,17 +15068,17 @@ class IntegratedPipeline:
         if isinstance(memory, np.ndarray):
             if self._get_num_classes() and not memory.shape[-1] == self._get_num_classes():
                 if is_corrupted:
-                    if i < 3: 
+                    if i < 1: 
                         print('[!] Memory corruption detected, Trying possible conversion to extract memory...')
                         print(f'[MEMORY FAULT REASON]: {reason}')
                 else:
-                    if i < 3: 
+                    if i < 1: 
                         print('[+] Memory is a direct probability, converting...')
 
                 num_classes = self._get_num_classes()       
 
                 if memory.ndim == 1:  
-                    if i < 3:                 
+                    if i < 1:                 
                         print(f'[+] Memory is flat array shape {memory.shape}, converting to 2D...')
                     converted_memory = memory.reshape(1, -1)
                     
@@ -15099,12 +15100,12 @@ class IntegratedPipeline:
                 
                 # Case 3: Higher dimensional array
                 else:
-                    if i < 3: 
+                    if i < 1: 
                         print(f'[!] Memory has unexpected dimensions: {memory.ndim}D, shape: {memory.shape}, No matching memory!')
                     return None
 
             elif not self._get_num_classes():
-                if i < 3: 
+                if i < 1: 
                     print('[!] Cant get number of classes from transformer and MLP model!')
                 return None
             else:
@@ -15137,7 +15138,7 @@ class IntegratedPipeline:
             cache_mlp_memory =  [key for key, (inp2) in memory.items() if key.startswith('MP') and (isinstance(inp2, np.ndarray) or isinstance(inp2, list)) and self.cosine_similarity(x2, inp2) >= 0.85]
 
             if len(cache_mlp_memory) > 0 or len(cache_trans_memory) > 0:
-                if i < 3: 
+                if i < 1: 
                     print('[+] Memory length found:')
                     print(f'[=] MLP Memory length: {len(cache_mlp_memory)}')
                     print(f'[=] Transformer Memory length: {len(cache_trans_memory)}')
@@ -15154,7 +15155,7 @@ class IntegratedPipeline:
                 elif output_mlp is not None:
                     out = output_mlp.copy()
                 else:
-                    if i < 3: 
+                    if i < 1: 
                         print('[!] No matched memory from given samples.')
 
                 if out is not None and isinstance(out, str):
@@ -15164,11 +15165,11 @@ class IntegratedPipeline:
                 return output  
                 
             else:
-                if i < 3: 
+                if i < 1: 
                     print('🔄 No Matching Probability!')
                 return None
         else:
-            if i < 3: 
+            if i < 1: 
                 print('[!] No matching memory types!')
             return None
 
@@ -20880,7 +20881,7 @@ class PipelineAsyncManager:
                 except (KeyError, IndexError):
                     final_idx = None
 
-            print(f'[=+=] Local single advanced prediction: {result.get("predicted", "N/A") if isinstance(result, dict) else result} With confidence: {confidence if confidence is not None else "N/A"}')
+            print(f'[=+=] Local single advanced prediction length results: {len(result.get("predicted", "N/A")) if isinstance(result, dict) else result} With confidence: {confidence if confidence is not None else "N/A"}')
             print('[=] Initiating batch prediction...')
 
             results = self.predict_batch(
@@ -22076,7 +22077,7 @@ class PipelinePredictionManager:
                 print(f"✅ Loaded {len(self.titles)} labeled examples")
 
             else:
-                print('[>] Sample is regression type, label map will be skipped.')
+                print('[>] Sample is regression type.')
         except Exception as e:
             print(f"[=] Error loading labels: {e}")
             self.titles, self.y_raw, self.label_map = None, None, None
@@ -22216,7 +22217,7 @@ class PipelinePredictionManager:
         string_labels = df[label].astype(str).tolist()
 
         print(f"📊 Found {len(titles)} examples")
-        print(f"📊 Labels: {set(string_labels)}")
+        print(f"📊 All Total Labels length: {len(set(string_labels))}")
 
         # create numeric label map
         unique_labels = sorted(set(string_labels))
@@ -23608,7 +23609,6 @@ class PipelinePredictionManager:
                 self.pipeline.titles = titles
                 self.pipeline.labels = label_map
 
-
             if X is not None and y is not None:
                 print(f"[🔍] Processing X and y samples for prediction and Training...")
                 if isinstance(X, (str, np.str_)):
@@ -23820,9 +23820,11 @@ class PipelinePredictionManager:
                     else:
                         mlp_pred_indices[i] = 0  # Default to first class  
 
-            if sequence_ids is not None:
+            if sequence_ids is not None and infer_y == 'classification':
                 print("\n[🔍] Using sequence encoding for transformer input due to low anisotropy.")
                 input_ids = sequence_ids.copy()
+            else:
+                input_ids = X.copy()
 
             # verify samples for accurate answer from cache
             print('[🔍] Verifying Samples for possible predicted output in cache for accurate answer...')
