@@ -39,6 +39,17 @@ ________________________________________________________________________________
 
 __________________________________________________________________________________
 
+### [IntegratedPipeline Intro]:
+- IntegratedPipeline provides specialized MLP using its own specialized Geometric Weight Encoding (AWE) that is used for Quantization-Aware-Training (QAT) for lower memory usage and faster convergence during training specifically in 3-bit quantization, specialized efficient Transformer architecture for scarce data training/prediction with alpha-based computation, specifically designed for Transformer to tolerate low samples training.
+> - NOTE:
+>  - Weights are reloaded using memory name that is written by users, for loading weights, users can simply reuse the same memory name that was used to train the models in a specific task, when users call load_memory(), IntegratedPipeline will automatically load all loaded memories for MLP, Transformer, and LSTM automatically, > if memory was empty, memory will not be loaded, and training is required before saving the Memory to the SQlite Database.
+>  - The model will initialize an SQlite Database called "activity_log.db", users is NOT allowed to change the name of the SQlite database, this is used to create Unique 'fingerprint' for the Library.
+  
+- IntegratedPipeline best use-case:
+  - Tabular Data Prediction: Finding patterns in structured spreadsheets or rows of numerical and categorical features.
+  - Classification Tasks: Separating data into groups, such as spam detection, customer churn, or disease diagnosis/classification.
+  - Regression Tasks: Predicting continuous numerical values like house prices, sensors output, sales numbers, or weather metrics.
+    
 - Workflow:
   *the below workflow explanation is used to explain how user can use our Framework*
   - The Framework will create 1 automatic SQlite database with a name 'activity_log.db' ('activity_log.db' name cannot be changed) for storing memory primitives such as Transformer weights blobs, and 1 user approved database used for continual learning behavior (Database name can be customizable for this part) used for loading samples, memories, and required tasks.
@@ -67,7 +78,8 @@ ________________________________________________________________________________
       - approach -> ```[after training on task A and B -> model can now do prediction on task C, D, E, F, ... continuously as long as these samples have the same shapes as task A and B]```
 
 - The frameworks Models are handled by numpy library while most >O(n2)+ heavy algorithms are accelerated using Cython, allowing the Models to be used efficiently from High-end embedded systems to regular consumed based PCs or Laptops without GPU (GPU acceleration will be considered in the future).
-
+- The framework as a whole contain built-in automatic augmented memory handler, Secure Peer-to-Peer (Multi-Agent) coordination with security layers as an option, and explainability module based on proof from in it's internal metrics, reducing black-box condition necessary for operational reliability.
+  
 > Consider check our other project:
 > - Claude code skill specifically for creating a Pytorch Model (MLP, Transformer, LSTM all in pytorch) that mimics AbstractIntegratedModule memory management system that Continuously learn:
 >  - Branch: [View Create continual learning pytorch model skill for claude Code](https://github.com/Micro-Novelty/IntegratedPipeline-Framework-for-Continual-learning-Machine-Learning-Models/tree/create-clm-model)
@@ -83,19 +95,6 @@ ________________________________________________________________________________
 
 
 -----------------------------------
-
-
-### [IntegratedPipeline Intro]:
-- IntegratedPipeline in short, is specifically designed to provide local stateful continuous learning capability for any ML Model as single instance or coordinatively in P2P, that runs efficiently from consumer based machine to High-end embedded systems, where the Model can directly retrieve memory using SQlite database as External memory, with minimal bottlenecks and efficient compute. the framework as a whole contain built-in automatic augmented memory handler, Secure Peer-to-Peer (Multi-Agent) coordination with security layers as an option, and explainability module based on proof from in it's internal metrics, reducing black-box condition necessary for operational reliability.
-- IntegratedPipeline provides specialized MLP using its own specialized Geometric Weight Encoding (AWE) that is used for Quantization-Aware-Training (QAT) for lower memory usage and faster convergence during training specifically in 3-bit quantization, specialized efficient Transformer architecture for scarce data training/prediction with alpha-based computation, specifically designed for Transformer to tolerate low samples training.
-> - NOTE:
->  - Weights are reloaded using memory name that is written by users, for loading weights, users can simply reuse the same memory name that was used to train the models in a specific task, when users call load_memory(), IntegratedPipeline will automatically load all loaded memories for MLP, Transformer, and LSTM automatically, > if memory was empty, memory will not be loaded, and training is required before saving the Memory to the SQlite Database.
->  - The model will initialize an SQlite Database called "activity_log.db", users is NOT allowed to change the name of the SQlite database, this is used to create Unique 'fingerprint' for the Library.
-  
-- IntegratedPipeline best use-case:
-  - Tabular Data Prediction: Finding patterns in structured spreadsheets or rows of numerical and categorical features.
-  - Classification Tasks: Separating data into groups, such as spam detection, customer churn, or disease diagnosis/classification.
-  - Regression Tasks: Predicting continuous numerical values like house prices, sensors output, sales numbers, or weather metrics.
 
 ___________________________________________________________________________________________________________________
 ### Framework's Purpose
