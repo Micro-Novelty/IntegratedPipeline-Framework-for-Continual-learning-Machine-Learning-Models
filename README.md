@@ -190,8 +190,8 @@ IntegratedPipeline offers:
    - IntegratedPipeline creates its own SQLite Databases inside Your Computer once the library is executed, This database is used directly to store the AI Memory, Attention weights, predicted Output, and identified peer, all without leaving the machine, the Database will be created Automatically once you run the library, database name saved as activity_log.db.
    - Most of the underlying weights are saved as JSON, *Transformer weights is saved as Binary blobs*.
 
-2. Continously Learning behavior for an edge AI:
-   - different from LLM that is static and cannot improve beyond its given training condition, ML Models using IntegratedPipeline has a dynamic, flexible continuously learning behavior with conditional training algorithms included in the library that has both supervised and unsupervised learning present (mainly the Models used unsupervised learning frequently), the learned input and predicted output will be stored in the database as a Memory, allowing it to recall its memory during processing and find matching known prediction given if input matched with the stored input inside the database. 
+2. Stateful continual learning behavior for an edge AI:
+   - different from LLM that is static and cannot improve beyond its given training condition, ML Models using IntegratedPipeline has a dynamic, flexible continuously learning behavior with conditional training algorithms that controls wether training is necessary or not included in the library that also has both supervised and unsupervised learning present (mainly the Models used unsupervised learning frequently), the learned input and predicted output will be stored in the database as a Memory, allowing it to recall its memory during processing and find matching known prediction given if input matched with the stored input inside the database. 
    User can control this behavior such as: 
    - Ex. pseudocode:
       - ```txt
