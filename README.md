@@ -16,10 +16,10 @@ ________________________________________________________________________________
 _________________________________________________________________________________________________
 
 ### [Intro]:
-AbstractIntegratedModule is Python Machine Learning Framework that **creates a Model that can continuously learn, backed by *augmented memory* from SQLite Database to store weights, each memory inside the Model is auditable, transparent, and allows User to Create a different memory for the Model to learn new things, without overwriting the *previous saved, trained weights* inside the SQlite Database from different tasks**. Users can firstly Train the Model, and load the required Weights for that specific memory name for later usage, train the current Model with another task while preserving the previous Trained weights as memory inside the SQlite Database.
+AbstractIntegratedModule is Python Machine Learning framework that **provides a ML Model that is backed by *external augmented memory* from SQLite Database to store weights, each memory inside the Model is auditable, transparent, and allows User to Create a different memory for the Model to learn new things, without overwriting the *previous saved, trained weights* inside the SQlite Database from different tasks**. users can firstly train the Model, and load the required weights for that specific memory name for later usage, train the current Model with another task while preserving the previous trained weights as memory inside the SQlite Database.
 > [!IMPORTANT]
-> This Framework does not provide a standalone, new novel Deep-learning algorithms for a near-perfect Continual learning behavior Model, it is a Python Framework that utilized SQlite database as a way to save Memory and provide an instruction to build a stateful Continual learning Memory augmented Machine learning model.
-> The provided capability of Continual learning does not provides the Model with "greater accuracy" than baseline Models, this framework is intented to provide consistent accuracies for Machine learning Models using external Memory (SQlite database) while continuously training using general samples.
+> This framework does not provide a standalone, new novel Deep-learning algorithms for a near-perfect continual learning behavior Model, it is a Python Framework that utilized SQlite database as a way to save Memory and provide an instruction to build a stateful continual learning memory augmented Machine learning model.
+> The provided capability of continual learning does not provides the Model with "greater accuracy" than baseline Models, this framework is intented to provide consistent accuracies for Machine learning Models using external memory (SQlite database) across different tasks while continuously training using general samples.
 > Note:
 > - This Framework requires a machine that supports Python with RAM above > 2 GB and free memory storage > 8 GB for faster continuous training on classification tasks (Does not work or perform worse in smaller more constrained Single Board Computers with lower RAM <256 MB and memory storage < 2 GB), works stable accross ARM and x86-64 architectures.
 > - This Framework is made to be used for local tasks where fast continuous training can be made as a background backend process, assuming user has time to wait for training to be completed and NOT intended to be used for tasks requiring very fast decision making (in milisencond range).
@@ -51,9 +51,9 @@ ________________________________________________________________________________
 
   > Note -> This method is scalable and supports multiple Models sharing the same memory name.
   > 
-  > When the Model loads a memory, it first looks into the SQLite Database, and retrieve the Old X and y samples, compare its geometric complexity using Linear Centered Kernel Alignment with the current samples (The best mathematical formula for comparing samples with samples with flexibility), if the Geometric complexity has 95% similarity with the current samples, the memory will be loaded.
+  > When the Model loads a memory, it first looks into the SQLite Database, and retrieve the Old X and y samples, compare its geometric complexity using Linear Centered Kernel Alignment with the current samples (mathematical formula for comparing samples with samples with flexibility), if the Geometric complexity has 95% similarity with the current samples, the memory will be loaded.
 
-  - Training happens and needed *when* switching between Tasks using different memory name (ex: from task A to task B with different memory name) *if* you have not train the Model on task B. if you already trained the Model on task A and task B (task A and B is only used for Training), training is no longer needed and you can do prediction on task C (task C must have similar shapes and lengths like task A but with different values) using memory name 'memory-A', or prediction on task D (task D must have similar shapes and lengths like task B but with different values) using memory name 'memory-B'.
+  - Training happens and needed *when* switching between tasks using different memory name (ex: from task A to task B with different memory name) *if* you have not train the Model on task B. if you already trained the Model on task A and task B (task A and B is only used for Training), training is no longer needed and you can do prediction on task C (task C must have similar shapes and lengths like task A but with different values) using memory name 'memory-A', or prediction on task D (task D must have similar shapes and lengths like task B but with different values) using memory name 'memory-B'.
     > Workflow 1 (Training) ->  ```[you want to switch from task A to task B for prediction, but you haven't train your model on task B -> train the model first on task B -> save the Weights to database -> the Model can load task B Weights for later prediction on different tasks (ex: task C with regression based samples) -> ...]```
     
     > Workflow 2 (Memory switching) ->  *(workflow 2 only apply if task A have the same correlation as task C, F, E (ex: task A and C is classification) and task B has the same correlation to task D, K, L)*
@@ -66,7 +66,7 @@ ________________________________________________________________________________
       - One IntegratedPipeline instance is enough to Train both classification task, and continue with regression task immediately. its weights will be saved to database everytime each Training is done.
       - approach -> ```[after training on task A and B -> model can now do prediction on task C, D, E, F, ... continuously as long as these samples have the same shapes as task A and B]```
 
-- The Framework's Models are handled by Numpy library while most >O(n2)+ heavy algorithms are accelerated using Cython, allowing The Models to be used efficiently from High-end embedded systems to regular Consumed based PCs or Laptops without GPU (GPU Acceleration will be considered in the Future).
+- The frameworks Models are handled by numpy library while most >O(n2)+ heavy algorithms are accelerated using Cython, allowing the Models to be used efficiently from High-end embedded systems to regular consumed based PCs or Laptops without GPU (GPU acceleration will be considered in the future).
 
 > Consider check our other project:
 > - Claude code skill specifically for creating a Pytorch Model (MLP, Transformer, LSTM all in pytorch) that mimics AbstractIntegratedModule memory management system that Continuously learn:
@@ -85,15 +85,14 @@ ________________________________________________________________________________
 -----------------------------------
 
 
-### [Intro]:
-- AbstractIntegratedModule or IntegratedPipeline in short, is a standalone Specialized Machine-Learning Framework for Non-LLM memory Augmented Local Agentic orchestrator - Specifically designed to provide Local Continuous Learning capability for any Autonomous Model as single Instance or Coordinatively that runs efficiently from consumer based machine to High-end embedded systems, where the Model Can directly and continously learn using SQlite database as External memory, with minimal and efficient compute, built-in automatic augmented memory handler, Secure Peer-To-Peer (Multi-Agent) Coordination with security layers as an option, And Explainability capability based on proof from in it's internal metrics, reducing Black-Box condition necessary for reliability.
-- AbstractIntegratedModule Contains specialized MLP using Its own specialized Geometric Weight Encoding (AWE) that is used for Quantization-Aware-Training (QAT) for lower memory usage and faster convergence during Training, specialized efficient Transformer and LSTM (Long-short term memory) architecture for scarce data training/prediction with alpha-based computation, specifically designed for low-amount samples environment or Messy environments.
+### [IntegratedPipeline Intro]:
+- IntegratedPipeline in short, is specifically designed to provide local stateful continuous learning capability for any ML Model as single instance or coordinatively in P2P, that runs efficiently from consumer based machine to High-end embedded systems, where the Model can directly retrieve memory using SQlite database as External memory, with minimal bottlenecks and efficient compute. the framework as a whole contain built-in automatic augmented memory handler, Secure Peer-to-Peer (Multi-Agent) coordination with security layers as an option, and explainability module based on proof from in it's internal metrics, reducing black-box condition necessary for operational reliability.
+- IntegratedPipeline provides specialized MLP using its own specialized Geometric Weight Encoding (AWE) that is used for Quantization-Aware-Training (QAT) for lower memory usage and faster convergence during training specifically in 3-bit quantization, specialized efficient Transformer architecture for scarce data training/prediction with alpha-based computation, specifically designed for Transformer to tolerate low samples training.
 > - NOTE:
->  - Weights are reloaded using Memory name that is written by users, so when users is trying to load the Weights, users can simply reuse the same Memory name that was 
-> used to Train the models in a specific task, when users call load_memory(), the Models will automatically load all Memories for MLP, Transformer, and LSTM automatically, > if memory was empty, memory will not be loaded, and Training is required before saving the Memory to the SQlite database.
+>  - Weights are reloaded using memory name that is written by users, for loading weights, users can simply reuse the same memory name that was used to train the models in a specific task, when users call load_memory(), IntegratedPipeline will automatically load all loaded memories for MLP, Transformer, and LSTM automatically, > if memory was empty, memory will not be loaded, and training is required before saving the Memory to the SQlite Database.
 >  - The model will initialize an SQlite Database called "activity_log.db", users is NOT allowed to change the name of the SQlite database, this is used to create Unique 'fingerprint' for the Library.
   
-- IntegratedPipeline Best Use-Case:
+- IntegratedPipeline best use-case:
   - Tabular Data Prediction: Finding patterns in structured spreadsheets or rows of numerical and categorical features.
   - Classification Tasks: Separating data into groups, such as spam detection, customer churn, or disease diagnosis/classification.
   - Regression Tasks: Predicting continuous numerical values like house prices, sensors output, sales numbers, or weather metrics.
@@ -147,7 +146,7 @@ ________________________________________________________________________________
  - Note:
    - For Linux x86-64 and Mac-OS Python Wheels can be downloaded using pip steps below.
  ____________________________________________________________________________________________________
-- Library installation if you dont have aarch64 setup, you can download the correct wheel for your setup in this repository or by using pip:
+- Library installation if you don't have aarch64 setup, you can download the correct wheel for your setup in this repository or by using pip:
   - ✨ use pip for downloading the correct wheels for your setup:
      - ```bash
        pip install abstractintegratedmodule --extra-index-url https://Micro-Novelty.github.io/abstract-modules/whl/ --break-system-packages
@@ -171,10 +170,10 @@ ________________________________________________________________________________
 >   - Proven Works on ARM64 Environment using Github runners, Training and Prediction works efficient on Docker ARM64 environment with QEMU, good parallelizing behavior is  guaranteed.
 >   - P2P Works efficiently in ARM64 Docker + QEMU, no conflicting socket and all prediction works efficiently.
 >   - AWE setup Proven Efficient on Hard-uncontrolled dataset such as Activity Recognition from the given Database.
->   - LSTM is Optimized efficiently for scarce data with AWE method.
->   - Robust Advanced prediction capabilities proven effective on ARM64 Using MLP + LSTM Architectures.
+>   - LSTM is optimized efficiently for scarce data with AWE method.
+>   - Robust advanced prediction capabilities proven effective on ARM64 Using MLP + LSTM Architectures.
 >   - Transformer Optimized using Cython, reduced Memory overhead and Reduce CPU Usage, With Reduced Training Time is guaranteed.
->   - Reworked Prediction and training method for User convenience in controlling the Model's capabilities and reducing Blackbox-ness.
+>   - Reworked Prediction and training method for User convenience in controlling the Model's capabilities and reducing black-box.
 >   - Continual-learning with memory persistence now has its own Automated workflow example that handles save and load memory properly while also handles different task categories (classification and regression type).
 >   - Transformer is optimized for small samples using Novel alpha-based computing:
       - > *alpha-based computing for Transformer documentation:* [introduction, proofs and demo scripts](https://github.com/Micro-Novelty/IntegratedPipeline-Framework-for-Continual-learning-Machine-Learning-Models/tree/introduction)
@@ -184,7 +183,7 @@ ________________________________________________________________________________
 
 
 ## Why IntegratedPipeline?
-- IntegratedPipeline is a great choice for a sophisticated Non-LLM ML Model for The main orchestrator of a Distributed MANN-Type Model working in edge-device/consumer-based machine where regular ML framework isn't a great choice for Rigorous continual learning behavior on edge systems. while still run efficiently on High-end Embedded systems in single-instance or as a distributed network during multi Agent cooperation.
+- IntegratedPipeline is a great choice for a sophisticated ML Model for the main orchestrator of a distributed MANN-Type Model working in edge-device/consumer-based machine where regular ML framework isn't a great choice for stateful continual learning behavior on edge systems. while still run efficiently on High-end Embedded systems in single-instance or as a distributed network during multi Agent cooperation.
 
 IntegratedPipeline offers:
 
@@ -193,7 +192,7 @@ IntegratedPipeline offers:
    - Most of the underlying weights are saved as JSON, *Transformer weights is saved as Binary blobs*.
 
 2. Continously Learning behavior for an edge AI:
-   - different from LLM that is static and cannot improve beyond its given training condition, ML Models using IntegratedPipeline has a dynamic, flexible continously learning behavior with conditional training algorithms included in the library that has both supervised and unsupervised learning present (mainly the Models used unsupervised learning frequently), the learned input and predicted output will be stored in the database as a Memory, allowing it to recall its memory during processing and find matching known prediction given if input matched with the stored input inside the database. 
+   - different from LLM that is static and cannot improve beyond its given training condition, ML Models using IntegratedPipeline has a dynamic, flexible continuously learning behavior with conditional training algorithms included in the library that has both supervised and unsupervised learning present (mainly the Models used unsupervised learning frequently), the learned input and predicted output will be stored in the database as a Memory, allowing it to recall its memory during processing and find matching known prediction given if input matched with the stored input inside the database. 
    User can control this behavior such as: 
    - Ex. pseudocode:
       - ```txt
@@ -208,18 +207,18 @@ IntegratedPipeline offers:
      > - Allow flexible Training and model task allocation better:
      > - Deterministic behavior for Pragmatic Continual learning behavior for MANN type Models.
      
-     > - Note: this Continous learning behavior is efficient because its not relying on weights saved in RAM for memory, allowing flexible and predictable behavior inside a given environment.
-     > - Tradeoff: This approach is deterministic and Memory modification or removal requires Manual audit directly to the Model's SQlite database (Named activity_log.db).
+     > - Note: this continuous learning behavior is efficient since its not relying on weights saved in RAM for memory, allowing flexible and predictable behavior inside a given environment for a given amount of operational time.
+     > - Tradeoff: This approach is deterministic and memory modification or removal requires Manual audit directly to the Model's SQlite database (Named activity_log.db).
    
 3. Robust Specialized MLP, Transformer and LSTM Architecture with ensemble weighting architecture:
-  - IntegratedPipeline usually used 1 Model for regular advanced prediction, but in some Conditions, it used 2 Different type's of AI Architecture stacked together, and one architecture to weight their confidence and probability fairly (ensemble method) to get the final prediction for the problem it faced, Specialized MLP for Noise robustness And Specialized Transformer that used Alpha-based Computing algorithm for contextual reasoning, LSTM architecture to provides proof-of-credibility over a certain output, acting as a support mechanism rather than Main orchestrator like MLP and Transformer. The reason why those Models complement and used together:
+  - IntegratedPipeline usually used 1 Model for regular advanced prediction, but in some Conditions, it used 2 Different types of Deep-learning architectures stacked together for ensemble weighting decision making, and one architecture to weight their confidence and probability fairly (ensemble method) to get the final prediction for the problem it faced, Specialized MLP for Noise robustness And Specialized Transformer that used Alpha-based Computing algorithm for contextual reasoning, LSTM architecture to provides proof-of-credibility over a certain output, acting as a support mechanism rather than Main orchestrator like MLP and Transformer. The reason why those Models complement and used together:
       - Specialized MLP Provides synchronous robust classification against noise with its specialized Weight Encoder (AWE) to handle noise using eigenvalue based computing that is lightweight and efficient. This allows MLP performance to improve Even when using Quantization-Aware-Training method. 
      - Specialized Transformer provides robust synchronous advanced contextual relationships, efficient data processing using Alpha based computing, the Transformer is tuned towards to be as flexible as possible to provide dynamic projection or fixed FFN projection training with minimal head's and dimension's to reduce computational power.
-      - Our library also provides setup for kNN (k-Nearest-neighbor) Augmented Transformer for Users who wants to use a much more advanced Transformer, this Transformer isn't used in the main prediction flow inside IntegratedPipeline due to it being Memory heavy to run, instead this Transformer can be used separately if You have Larger Dataset and wants A small Transformer Model that can Remember longer contexts Using HNSW (Hierarchical Navigable Small World) Architecture and apply it on edge Devices.
+      - Our framework also provides setup for kNN (k-Nearest-neighbor) Augmented Transformer for Users who wants to use a much more advanced Transformer, this Transformer isn't used in the main prediction flow inside IntegratedPipeline due to it being Memory heavy to run, instead this Transformer can be used separately if You have Larger Dataset and wants A small Transformer Model that can Remember longer contexts Using HNSW (Hierarchical Navigable Small World) Architecture and apply it on edge Devices.
         - Honest Limitation: Our Transformer can still analyze Images, by receiving Input that is an Image converted into X samples, its accuracy is expected to be much lower since Analyzing images requires larger datasets -> more computation -> more memory usage.
           
       - LSTM doesn't act as a Main orchestrator, instead it Provides coherent Short-term memory for the Ensemble architecture, acting as a support mechanism to provides proof-of-credibility of a given answer from past previous context input, this allows flexible and achievable Aggreement between Transformer and MLP over a short period of time.
-      - Specialized SNN helps for sensor based motion prediction, and Neuromorphic computing.
+      - Specialized SNN helps for sensor based motion prediction, and neuromorphic computing.
       - Ensemble weighting provides the model a much more robust classification best from both worlds perspective, weighting both MLP and Transformer confidence and probability, combined with Attention quality from the transformer to get the final prediction of an input if transformer is allowed and permitted to be in use.
    
 
@@ -243,7 +242,7 @@ IntegratedPipeline offers:
       > - [NOTE] : socket Syncing is unsecure witout additional security layer wrapped, For a safer syncing, directly transfer the .json file memory to the target machine via other ways such as manual send.
       > - list sessions: listing available sessions using model's memory name.
 
-[>] With its Specialized Multi-Layer-Perceptron (using AWE Encoder) and Optimized Transformer module with optimized Embedding, IntegratedPipeline can directly improve 
+[>] With its Specialized MLP (using AWE Encoder) and optimized Transformer module with optimized Embedding, IntegratedPipeline behavior can directly improve 
 overtime, including in ambiguous data, using Weighted Confidence assembling from both specialized MLP and Transformer for better reliability during training and 
 prediction over Unpredictable environments, such as:
 
