@@ -191,7 +191,7 @@ IntegratedPipeline offers:
    - Most of the underlying weights are saved as JSON, *Transformer weights is saved as Binary blobs*.
 
 2. Stateful continual learning behavior for an edge AI:
-   - different from LLM that is static and cannot improve beyond its given training condition, ML Models using IntegratedPipeline has a dynamic, flexible continuously learning behavior with conditional training algorithms that controls wether training is necessary or not included in the library that also has both supervised and unsupervised learning present (mainly the Models used unsupervised learning frequently), the learned input and predicted output will be stored in the database as a Memory, allowing it to recall its memory during processing and find matching known prediction given if input matched with the stored input inside the database. 
+   - different from LLM that is static and cannot improve beyond its given training condition, ML Models using IntegratedPipeline has a dynamic, flexible continuously learning behavior with conditional training algorithms that control wether training is necessary or not, built-in in the library that also has both supervised and unsupervised learning present (mainly the Models used unsupervised learning frequently), the learned input and predicted output will be stored in the database as a Memory, allowing it to recall its memory during processing and find matching known prediction given if input matched with the stored input inside the database. 
    User can control this behavior such as: 
    - Ex. pseudocode:
       - ```txt
