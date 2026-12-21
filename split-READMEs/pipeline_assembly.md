@@ -109,7 +109,7 @@ else:
 ```
 
 ### Usage documentations:
-- This documentations are explaining how to use PipelineAssembly using Pipeline that contains classification and regression models:
+- This documentations below are explaining how to use PipelineAssembly using regular scikit-learn Pipeline and TransformedTargetRegressor that contains classification or regression model:
 - [Classification Models:](#classification-models)
    - [PipelineAssembly using RandomForest](#using-randomforestclassifier)
    - [PipelineAssembly using LogisticRegression](#using-logisticregression)
