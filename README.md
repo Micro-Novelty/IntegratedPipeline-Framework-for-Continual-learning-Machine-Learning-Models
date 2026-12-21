@@ -91,6 +91,7 @@ X_train, X_test, y_train, y_test = train_test_split(
 # _____________ init _______________
 # put all your mlp hyperparams you will use for training and prediction inside this (defaults) dictionary:
 defaults = dict(max_iter=1000, alpha=1e-3, early_stopping=False, n_iter_no_change=20) 
+# defaults dict are NOT needed for other models except MLP (remove defaults dict when using other models).
 
 # initialize PipelineAssembly:
 mod = PipelineAssembly(mlp_defaults=defaults)
@@ -117,6 +118,8 @@ MODEL = {model_name: lambda: MLPClassifier(hidden_layer_sizes=(32, 16), alpha=1e
 # MODEL can store many MLP class more than 1 inside the dictionary, allowing users to save as many models as possible.
 # for example here we only use 1 MLP Model.
 # ex: 5 separate MLP class, requires 5 separate model_name strings you need to create, and pass all the MLP classes into the MODEL dictionary with its respective model_name string for each MLP model.
+# ex with other Models:
+# MODEL = {model_name: lambda: LinearRegression()} 
 
 # choose the model based on model_name string.
 chosen_model = MODEL[model_name]()  # <- pass with extra ().
@@ -137,6 +140,8 @@ else:
     # Build entirely new Pipeline() class with the Model you want
     pipeline = mod.new_pipeline(chosen_model)
     pipeline.fit(X_train, y_train)
+
+# user can initiate fine tuning before saving the model.
 
 # ____________________________ Save Model parameters __________________________
 # only save if saved_model is fully None.
