@@ -110,7 +110,17 @@ else:
 
 ### Usage documentations:
 - This documentations are explaining how to use PipelineAssembly using Pipeline that contains classification and regression models:
-- [PipelineAssembly using RandomForest](#using-randomforestclassifier)
+- [Classification Models:](#classification-models)
+   - [PipelineAssembly using RandomForest](#using-randomforestclassifier)
+   - [PipelineAssembly using LogisticRegression](#using-logisticregression)
+   - [PipelineAssembly using SGDClassifier](#using-sgdclassifier)
+- [Regression Models](#regression-models)
+  - [PipelineAssembly using LinearRegression](#using-linearregression)
+  - [PipelineAssembly using Ridge](#using-ridge)
+  - [PipelineAssembly using SGDRegressor](#using-sgdregressor)
+  - [PipelineAssembly using TransformedTargetRegressor with SGDRegressor](#using-transformedtargetregressor-with-sgdregressor)
+  - [PipelineAssembly using TransformedTargetRegressor with Ridge](#using-transformedtargetregressor-with-ridge)
+  
 
 ## Classification models:
 
@@ -163,7 +173,7 @@ else:
 ```
 
    
-### - Using LogisticRegression:
+### Using LogisticRegression
 ```python
 # ____________ setup _____________
 from sklearn.linear_model import LogisticRegression
@@ -211,7 +221,7 @@ else:
 
 ```
 
-### - Using SGDClassifier:
+### Using SGDClassifier
 ```python
 # ____________ setup _____________
 from sklearn.linear_model import SGDClassifier
@@ -261,7 +271,7 @@ else:
 
 ## Regression Models:
 
-### - Using LinearRegression:
+### Using LinearRegression
 ```python
 # ____________ setup _____________
 from sklearn.linear_model import LinearRegression
@@ -309,7 +319,7 @@ else:
 
 ```
 
-### - Using Ridge:
+### Using Ridge
 ```python
 # ____________ setup _____________
 from sklearn.linear_model import Ridge
@@ -357,7 +367,7 @@ else:
 
 ```
 
-### - Using SGDRegressor:
+### Using SGDRegressor
 ```python
 # ____________ setup _____________
 from sklearn.linear_model import SGDRegressor
@@ -412,7 +422,7 @@ else:
 
 ```
 
-### - Using TransformedTargetRegressor with SGDRegressor:
+### Using TransformedTargetRegressor with SGDRegressor
 ```python
 # ____________ setup _____________
 from sklearn.compose import TransformedTargetRegressor
@@ -472,7 +482,7 @@ else:
 
 ```
 
-### - Using TransformedTargetRegressor with Ridge:
+### Using TransformedTargetRegressor with Ridge
 ```python
 # ____________ setup _____________
 from sklearn.compose import TransformedTargetRegressor
