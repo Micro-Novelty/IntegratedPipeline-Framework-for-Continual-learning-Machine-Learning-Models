@@ -6,7 +6,7 @@
   - Model parameters retrieval only requires user to only pass the X, y samples and the model used, as arguments to the save_to_database() function, no constant memory strings to remember to load saved parameters and weights. This provides user flexibility allowing them to continuously train their single model on other samples without creating its own specific memory name strings for each saved Model parameters.
 
 ### Architectural flow:
-<img width="800" height="400" alt="Alur PipelineAssembly Empat Langkah" src="https://github.com/user-attachments/assets/0d9e1f7e-6736-40f6-ace0-69b6d876863c" />
+<img width="800" height="500" alt="Alur PipelineAssembly Empat Langkah" src="https://github.com/user-attachments/assets/0d9e1f7e-6736-40f6-ace0-69b6d876863c" />
 ________________________________________________________________________________________________
 
 ### Requirements:
