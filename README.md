@@ -154,7 +154,7 @@ else:
 
 ```
 
-- See other usage examples using PipelineAssembly with other Models (RandomForest, LogisticRegression, etc):
+- See in depth explanations and other usage examples using PipelineAssembly with other Models (RandomForest, LogisticRegression, etc):
   - path: [pipeline_assembly_documentation.md](split-READMEs/pipeline_assembly.md)
 
 __________________________________________________________________________________
