@@ -5,13 +5,13 @@
   - Saving model parameters and arguments are cheap without quickly accumulate as storage bloat as it was converted to binary (BLOB) inside the SQLite database and JSON for simpler parameter arguments.
   - Model parameters retrieval only requires user to only pass the X, y samples and the model used, as arguments to the save_to_database() function, no constant memory strings to remember to load saved parameters and weights. This provides user flexibility allowing them to continuously train their single model on other samples without creating its own specific memory name strings for each saved Model parameters.
 
-- Flow:
+### Architectural flow:
 <img width="1536" height="1024" alt="Alur PipelineAssembly Empat Langkah" src="https://github.com/user-attachments/assets/0d9e1f7e-6736-40f6-ace0-69b6d876863c" />
 ________________________________________________________________________________________________
 
 ### Requirements:
 - Python v3.11 - 3.14
-- Scikit-learn version > 1.4
+- Scikit-learn version >= 1.5
 - Classification or regression samples.
 
 - Supported scikit-learn models to use PipelineAssembly:
@@ -52,9 +52,9 @@ defaults = dict(max_iter=1000, alpha=1e-3, early_stopping=False, n_iter_no_chang
 
 # initialize PipelineAssembly:
 mod = PipelineAssembly(mlp_defaults=defaults)
-model_name = "mlp" # "mlp" name is freely customizable, can be change to any name (Must be str object).
+model_name = "mlp" # "mlp" name is freely customizable, can be change to any name (Must be str).
 
-# register to PipelineAssembly:
+# register to PipelineAssembly, pass only the Model name (instance) and model_name:
 mod.register(MLPClassifier, model_name) 
 
 # database setup:
@@ -81,17 +81,15 @@ chosen_model = MODEL[model_name]()  # <- pass with extra ().
 
 
 # ________________________ Model parameters and weights retrieval ________________________
-# Imputer + scaler are fitted on training data only (no leakage).
-# Scaling matters a lot for MLPs
-# like= parameter is used to compare the loaded model with the new model you choose
+# like= parameter is used to load the model instance saved in database.
 saved_model, saved_imputer, saved_scaler = mod.load_model(X, y, like=chosen_model)
 
 # if saved_model is not None, the imputer and scaler is guaranteed to exist.
 if saved_model is not None:
     # This function assembles a new Pipeline with the saved model parameters and weights.
-    pipe = mod.build_pipeline(saved, imputer, scaler)   
+    pipeline = mod.build_pipeline(saved, imputer, scaler)   
     # preprocess with the loaded imputer and scaler (IMPORTANT FUNCTION) after build_pipeline().
-    mod.update(pipe, X_train, y_train)
+    mod.update(pipeline, X_train, y_train)
 
 else:
     # Build entirely new Pipeline() class with the Model you want
@@ -101,12 +99,14 @@ else:
 # ____________________________ Save Model parameters __________________________
 # only save if saved_model is fully None.
 if saved_model is None:
-    mod.save_model(conn, X, y, best_model if best_model is not None else pipe)
+    # pass conn, samples, and your pipeline:
+    mod.save_model(conn, X, y, pipeline)
 else:
     # skip saving the model parameters if previous model parameters are loaded.
     print('[>] Saved model loaded, saving model is not needed')
 
 ```
+
 
 ### Usage documentations:
 - This documentations below are explaining how to use PipelineAssembly using regular scikit-learn Pipeline and TransformedTargetRegressor that contains classification or regression model:
@@ -156,8 +156,8 @@ saved_model, saved_imputer, saved_scaler = mod.load_model(X, y, like=chosen_mode
 
 # if saved_model is not None, the imputer and scaler is guaranteed to exist.
 if saved_model is not None:
-    pipe = mod.build_pipeline(saved, imputer, scaler)   
-    mod.update(pipe, X_train, y_train)
+    pipeline = mod.build_pipeline(saved, imputer, scaler)   
+    mod.update(pipeline, X_train, y_train)
 
 else:
     pipeline = mod.new_pipeline(chosen_model)
@@ -166,7 +166,7 @@ else:
 # ____________________________ Save Model parameters __________________________
 
 if saved_model is None:
-    mod.save_model(conn, X, y, best_model if best_model is not None else pipe)
+    mod.save_model(conn, X, y, pipeline)
 else:
     print('[>] Saved model loaded, saving model is not needed')
 
@@ -205,8 +205,8 @@ saved_model, saved_imputer, saved_scaler = mod.load_model(X, y, like=chosen_mode
 
 # if saved_model is not None, the imputer and scaler is guaranteed to exist.
 if saved_model is not None:
-    pipe = mod.build_pipeline(saved, imputer, scaler)   
-    mod.update(pipe, X_train, y_train)
+    pipeline = mod.build_pipeline(saved, imputer, scaler)   
+    mod.update(pipeline, X_train, y_train)
 
 else:
     pipeline = mod.new_pipeline(chosen_model)
@@ -215,7 +215,7 @@ else:
 # ____________________________ Save Model parameters __________________________
 
 if saved_model is None:
-    mod.save_model(conn, X, y, best_model if best_model is not None else pipe)
+    mod.save_model(conn, X, y, pipeline)
 else:
     print('[>] Saved model loaded, saving model is not needed')
 
@@ -253,8 +253,8 @@ saved_model, saved_imputer, saved_scaler = mod.load_model(X, y, like=chosen_mode
 
 # if saved_model is not None, the imputer and scaler is guaranteed to exist.
 if saved_model is not None:
-    pipe = mod.build_pipeline(saved, imputer, scaler)   
-    mod.update(pipe, X_train, y_train)
+    pipeline = mod.build_pipeline(saved, imputer, scaler)   
+    mod.update(pipeline, X_train, y_train)
 
 else:
     pipeline = mod.new_pipeline(chosen_model)
@@ -263,7 +263,7 @@ else:
 # ____________________________ Save Model parameters __________________________
 
 if saved_model is None:
-    mod.save_model(conn, X, y, best_model if best_model is not None else pipe)
+    mod.save_model(conn, X, y, pipeline)
 else:
     print('[>] Saved model loaded, saving model is not needed')
 
@@ -303,8 +303,8 @@ saved_model, saved_imputer, saved_scaler = mod.load_model(X, y, like=chosen_mode
 
 # if saved_model is not None, the imputer and scaler is guaranteed to exist.
 if saved_model is not None:
-    pipe = mod.build_pipeline(saved, imputer, scaler)   
-    mod.update(pipe, X_train, y_train)
+    pipeline = mod.build_pipeline(saved, imputer, scaler)   
+    mod.update(pipeline, X_train, y_train)
 
 else:
     pipeline = mod.new_pipeline(chosen_model)
@@ -313,7 +313,7 @@ else:
 # ____________________________ Save Model parameters __________________________
 
 if saved_model is None:
-    mod.save_model(conn, X, y, best_model if best_model is not None else pipe)
+    mod.save_model(conn, X, y, pipeline)
 else:
     print('[>] Saved model loaded, saving model is not needed')
 
@@ -351,8 +351,8 @@ saved_model, saved_imputer, saved_scaler = mod.load_model(X, y, like=chosen_mode
 
 # if saved_model is not None, the imputer and scaler is guaranteed to exist.
 if saved_model is not None:
-    pipe = mod.build_pipeline(saved, imputer, scaler)   
-    mod.update(pipe, X_train, y_train)
+    pipeline = mod.build_pipeline(saved, imputer, scaler)   
+    mod.update(pipeline, X_train, y_train)
 
 else:
     pipeline = mod.new_pipeline(chosen_model)
@@ -361,7 +361,7 @@ else:
 # ____________________________ Save Model parameters __________________________
 
 if saved_model is None:
-    mod.save_model(conn, X, y, best_model if best_model is not None else pipe)
+    mod.save_model(conn, X, y, pipeline)
 else:
     print('[>] Saved model loaded, saving model is not needed')
 
@@ -406,8 +406,8 @@ saved_model, saved_imputer, saved_scaler = mod.load_model(X, y, like=chosen_mode
 
 # if saved_model is not None, the imputer and scaler is guaranteed to exist.
 if saved_model is not None:
-    pipe = mod.build_pipeline(saved, imputer, scaler)   
-    mod.update(pipe, X_train, y_train)
+    pipeline = mod.build_pipeline(saved, imputer, scaler)   
+    mod.update(pipeline, X_train, y_train)
 
 else:
     pipeline = mod.new_pipeline(chosen_model)
@@ -416,7 +416,7 @@ else:
 # ____________________________ Save Model parameters __________________________
 
 if saved_model is None:
-    mod.save_model(conn, X, y, best_model if best_model is not None else pipe)
+    mod.save_model(conn, X, y, pipeline)
 else:
     print('[>] Saved model loaded, saving model is not needed')
 
@@ -466,8 +466,8 @@ saved_model, saved_imputer, saved_scaler = mod.load_model(X, y, like=chosen_mode
 
 # if saved_model is not None, the imputer and scaler is guaranteed to exist.
 if saved_model is not None:
-    pipe = mod.build_pipeline(saved, imputer, scaler)   
-    mod.update(pipe, X_train, y_train)
+    pipeline = mod.build_pipeline(saved, imputer, scaler)   
+    mod.update(pipeline, X_train, y_train)
 
 else:
     pipeline = mod.new_pipeline(chosen_model)
@@ -476,7 +476,7 @@ else:
 # ____________________________ Save Model parameters __________________________
 
 if saved_model is None:
-    mod.save_model(conn, X, y, best_model if best_model is not None else pipe)
+    mod.save_model(conn, X, y, pipeline)
 else:
     print('[>] Saved model loaded, saving model is not needed')
 
@@ -520,8 +520,8 @@ saved_model, saved_imputer, saved_scaler = mod.load_model(X, y, like=chosen_mode
 
 # if saved_model is not None, the imputer and scaler is guaranteed to exist.
 if saved_model is not None:
-    pipe = mod.build_pipeline(saved, imputer, scaler)   
-    mod.update(pipe, X_train, y_train)
+    pipeline = mod.build_pipeline(saved, imputer, scaler)   
+    mod.update(pipeline, X_train, y_train)
 
 else:
     pipeline = mod.new_pipeline(chosen_model)
@@ -530,7 +530,7 @@ else:
 # ____________________________ Save Model parameters __________________________
 
 if saved_model is None:
-    mod.save_model(conn, X, y, best_model if best_model is not None else pipe)
+    mod.save_model(conn, X, y, pipeline)
 else:
     print('[>] Saved model loaded, saving model is not needed')
 
