@@ -1,5 +1,5 @@
 ### PipelineAssembly Intro:
-- PipelineAssembly is a helper module specifically designed for providing a way to build regular scikit-learn Pipelines that contain scikit-learn models (MLP, Transformer. RandomForest) that each Model parameters and weights inside the regular Pipeline is already registered to be saved into an external memory (SQLite database). In short, this module is a gateway to connect to the SQLite database.
+- PipelineAssembly is a helper module specifically designed for providing a way to build regular scikit-learn Pipelines that contain scikit-learn models (MLP, Transformer. RandomForest) that each Model parameters and weights inside the regular Pipeline is already registered to be saved into an external memory (SQLite database). In short, this module is a gateway to connect to the SQLite database to form stateful continual learning behavior.
 
 - Benefits:
   - Saving model parameters and arguments are cheap without quickly accumulate as storage bloat as it was converted to binary (BLOB) inside the SQLite database and JSON for simpler parameter arguments.
