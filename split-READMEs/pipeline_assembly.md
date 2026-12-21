@@ -110,11 +110,11 @@ else:
 
 ### Usage documentations:
 - This documentations are explaining how to use PipelineAssembly using Pipeline that contains classification and regression models:
-- [PipelineAssembly using RandomForest](#using-randomforestclassifier:)
+- [PipelineAssembly using RandomForest](#using-randomforestclassifier)
 
 ## Classification models:
 
-### Using RandomForestClassifier:
+### Using RandomForestClassifier
 ```python
 # ____________ setup _____________
 from sklearn.ensemble import RandomForestClassifier
