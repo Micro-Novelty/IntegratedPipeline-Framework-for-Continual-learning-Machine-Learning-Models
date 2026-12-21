@@ -23,6 +23,7 @@ AbstractIntegratedModule is Python machine learning framework that **provides an
 > The provided capability of continual learning does not provides the Model with "greater accuracy" than baseline Models, this framework is intented to provide consistent accuracies for Machine learning Models using external memory (SQlite database) across different tasks while continuously training using the provided samples.
 >
 > NOTE:
+> 
 > The framework provides 2 main modules, PipelineAssembly for creating external memory for scikit-learn models, and IntegratedPipeline for regular built-in models inside the framework that is already augmented with external database (see intro below).
 > - This Framework requires a machine that supports Python with RAM above > 2 GB and free memory storage > 8 GB for faster continuous training on classification tasks (Does not work or perform worse in smaller more constrained Single Board Computers with lower RAM <256 MB and memory storage < 2 GB), works stable accross ARM and x86-64 architectures.
 > - This Framework is made to be used for local tasks where fast continuous training can be made as a background backend process, assuming user has time to wait for training to be completed and NOT intended to be used for tasks requiring very fast decision making (in milisencond range).
@@ -40,7 +41,7 @@ AbstractIntegratedModule is Python machine learning framework that **provides an
 __________________________________________________________________________________________________
 
 ### PipelineAssembly intro:
-- PipelineAssembly is a helper module specifically designed for providing a way to build regular scikit-learn (sklearn) Pipelines that contains sklearn models (MLP, Transformer. RandomForest) that each Model parameters and weights inside the regular Pipeline is already registered to be saved into an external memory (SQLite database). In short, this module is a gateway to connect to the SQLite database to form stateful continual learning behavior specifically designed for sklearn models.
+- PipelineAssembly is a helper module **specifically designed for providing a way to build regular scikit-learn (sklearn) Pipelines that contains sklearn models (MLP, Transformer. RandomForest) where each Model parameters and weights inside the regular Pipeline is already registered to be saved into an external memory (SQLite database)**. In short, this module is a gateway to connect to the SQLite database to form stateful continual learning behavior specifically designed for sklearn models.
 
 - Benefits:
   - Saving model parameters and arguments are cheap without quickly accumulate as storage bloat as it was converted to binary (BLOB) inside the SQLite database and JSON for simpler parameter arguments.
