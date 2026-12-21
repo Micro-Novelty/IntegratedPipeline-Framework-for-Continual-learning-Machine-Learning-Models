@@ -729,6 +729,927 @@ results = snn_predict(X=X, y=y, task='regression', label_map=sec_label_map, enco
 print('[>] Regression Results: ', results)
 print('[>] Classification results:', class_results)
 
+
+# ------------------- PIPELINE ASSEMBLY ---------------
+import os
+import numpy as np
+import pandas as pd
+import joblib
+import sklearn
+import sqlite3
+import sys
+import json
+import io
+import warnings
+import secrets
+import random
+from dataclasses import dataclass, field
+from typing import Callable
+import difflib
+import hmac
+import hashlib
+from functools import partial
+from contextlib import closing, contextmanager
+from scipy.stats import wasserstein_distance
+
+from sklearn.model_selection import train_test_split, GridSearchCV, KFold, RepeatedKFold
+from sklearn.pipeline import Pipeline
+from sklearn.impute import SimpleImputer
+from sklearn.base import clone
+from sklearn.preprocessing import StandardScaler, FunctionTransformer, OneHotEncoder
+from sklearn.datasets import load_diabetes
+from sklearn.neural_network import MLPClassifier
+from sklearn.metrics import classification_report, confusion_matrix, accuracy_score
+from sklearn.utils.validation import check_is_fitted
+
+from sklearn.datasets import load_wine, load_digits
+from sklearn.model_selection import cross_val_score, cross_val_predict, StratifiedKFold
+from sklearn.datasets import load_breast_cancer
+from sklearn.linear_model import LogisticRegressionCV
+from sklearn.model_selection import RandomizedSearchCV
+from sklearn.linear_model import LogisticRegression, Ridge, RidgeCV
+from sklearn.metrics import roc_auc_score
+from sklearn.model_selection import RandomizedSearchCV
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.inspection import permutation_importance
+from dataclasses import field
+from sklearn.utils.class_weight import compute_class_weight
+from sklearn.dummy import DummyRegressor
+from sklearn.compose import TransformedTargetRegressor, ColumnTransformer
+from sklearn.linear_model import SGDClassifier, LinearRegression, Ridge, Lasso, ElasticNet, SGDRegressor
+from sklearn.metrics import r2_score, mean_squared_error, mean_absolute_error, f1_score
+
+
+from AbstractIntegratedModule import PipelineAssembly
+from AbstractIntegratedModule import calculate_early_stopping
+
+        
+# ---------------------------------------------------------------- 1. Load data
+sample = 'wine'
+chosen_model = "random_forest"
+task = 'classification'
+categorical = ["Pregnancies", "Glucose"]
+cv_folds = KFold(n_splits=5, shuffle=True, random_state=42)
+class_names = None
+    
+
+# ------------------------------ sample setups ------------------------
+def make(model, scale=True):
+    steps = [("imputer", SimpleImputer(strategy="median"))]
+    if scale:
+        steps.append(("scaler", StandardScaler()))
+    return Pipeline(steps + [("model", model)])
+    
+if sample == 'wine':
+    wine = load_wine(as_frame=True)
+    X = wine.data                      # DataFrame, 13 numeric columns
+    y = wine.target                    # 0, 1, 2 (integers)
+    class_names = list(wine.target_names)
+
+    print(X.shape)                    # (178, 13)
+    print(X.head(), "\n")
+    print("Class balance:\n", y.value_counts(normalize=True).sort_index(), "\n")
+
+    # This dataset has no missing values, but a guard is cheap and catches
+    # problems early if you swap in another dataset later.
+    assert np.isfinite(X.to_numpy()).all(), "X contains NaN or inf"
+
+    # Features live on very different scales (Proline ~ 1000, Hue ~ 1),
+    # which is exactly why scaling matters for an MLP.
+    print(X.describe().loc[["mean", "std"]].round(2).T, "\n")
+
+    # ------------------------------------------------------------ 2. Train/test split
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y, test_size=0.2, random_state=42, stratify=y
+    )
+    
+elif sample == 'diabetes':
+    # ---------- diabetes --------------
+    class_names = ["No diabetes", "Diabetes"]
+
+    COLUMNS = ["Pregnancies", "Glucose", "BloodPressure", "SkinThickness",
+           "Insulin", "BMI", "DiabetesPedigreeFunction", "Age", "Outcome"]
+
+    URL = ("https://raw.githubusercontent.com/jbrownlee/Datasets/"
+       "master/pima-indians-diabetes.data.csv")
+
+    df = pd.read_csv(URL, header=None, names=COLUMNS)
+    print(df.shape)   # expect (768, 9)
+    print(df.head(), "\n")
+    print("Class balance:\n", df["Outcome"].value_counts(normalize=True), "\n")
+
+    # In this dataset, 0 is impossible for these columns -> it really means "missing"
+    cols_with_hidden_nan = ["Glucose", "BloodPressure", "SkinThickness", "Insulin", "BMI"]
+    df[cols_with_hidden_nan] = df[cols_with_hidden_nan].replace(0, np.nan)
+
+    X = df.drop(columns="Outcome")
+    y = df["Outcome"]
+
+    # ------------------------------------------------------------ 2. Train/test split
+    X_train, X_test, y_train, y_test = train_test_split(
+    X, y, test_size=0.2, random_state=42, stratify=y
+    )
+elif sample == 'breast_cancer':
+    data = load_breast_cancer(as_frame=True)
+    X = data.data                      # DataFrame, 30 numeric columns
+    y = data.target                    # 0 = malignant, 1 = benign
+    class_names = list(data.target_names)          # ['malignant', 'benign']
+ 
+    print(X.shape)                     # (569, 30)
+    print("Classes:", dict(zip(range(2), class_names)))
+    print("Class balance:\n", y.value_counts(normalize=True).sort_index(), "\n")
+    
+    X_train, X_test, y_train, y_test = train_test_split(
+    X, y, test_size=0.2, random_state=42, stratify=y
+)
+
+elif sample == 'progression':
+    data = load_diabetes(as_frame=True, scaled=False)
+    X, y = data.data, data.target
+    print(X.shape, "| NaN cells:", int(X.isna().sum().sum()))
+    print(f"Target: min {y.min():.0f} | median {y.median():.0f} | max {y.max():.0f}")
+    print("Spread of each column (std):", X.std().round(1).to_dict())
+     
+    corr = X.corr().abs().where(~np.eye(X.shape[1], dtype=bool))
+    top = corr.unstack().dropna().sort_values(ascending=False)
+    top = top[~top.index.map(lambda ab: ab[0] > ab[1])].head(3)       # each pair once
+    print("Most correlated feature pairs:", {f"{a}-{b}": round(v, 2) for (a, b), v in top.items()}, "\n")
+    
+    X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
+    
+elif sample == 'diamond_cost':
+    URL = "https://raw.githubusercontent.com/mwaskom/seaborn-data/master/diamonds.csv"
+    df = pd.read_csv(URL)
+     
+    # cut / color / clarity are text categories. They need a OneHotEncoder, which is outside
+    # this lesson (and outside what your memory system stores), so only the 6 numbers are used.
+    features = ["carat", "depth", "table", "x", "y", "z"]
+    X = df[features].copy()
+    y = df["price"].astype(float)
+     
+    # x, y, z are physical sizes in millimetres: a 0 is impossible, so it means "missing"
+    # (the same trick as the Pima data). The imputer in the pipeline will fill them.
+    zeros = {c: int((X[c] == 0).sum()) for c in ["x", "y", "z"]}
+    X[["x", "y", "z"]] = X[["x", "y", "z"]].replace(0, np.nan)
+    print(X.shape, "| impossible zeros turned into NaN:", zeros)
+    print(f"Rows with a diamond wider than 30 mm (data errors): {int((X['y'] > 30).sum())} "
+          f"-> a handful of bad rows among {len(X):,}")
+    print(f"Price: min ${y.min():,.0f} | median ${y.median():,.0f} | mean ${y.mean():,.0f} | "
+          f"max ${y.max():,.0f} | skew {y.skew():.2f}")
+    print(f"carat vs x correlation: {X['carat'].corr(X['x']):.3f} (the size columns say nearly the same thing)\n")
+     
+    # ------------------------------------------------------------ 2. Train/test split
+    X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
+    cv_folds = KFold(n_splits=5, shuffle=True, random_state=42)
+    
+elif sample == 'pixels':
+    digits = load_digits(as_frame=True)
+    X, y = digits.data, digits.target                    # X: DataFrame of 64 pixel columns
+    print(X.shape, "| NaN cells:", int(X.isna().sum().sum()))
+    print("Pixel values run from", int(X.min().min()), "to", int(X.max().max()),
+          "| columns that are always 0:", int((X.std() == 0).sum()))
+    print("Samples per digit:", y.value_counts().sort_index().to_dict(), "\n")
+    
+    X_train, X_test, y_train, y_test = train_test_split(
+    X, y, test_size=0.2, random_state=42, stratify=y
+)
+     
+elif sample == 'california_housing':
+    URL = ("https://raw.githubusercontent.com/ageron/handson-ml2/"
+       "master/datasets/housing/housing.csv")
+    df = pd.read_csv(URL)
+     
+    # `ocean_proximity` is text (categories). Handling it needs a OneHotEncoder, which
+    # is outside this lesson (and outside what your memory system stores), so we use
+    # the 8 numeric columns only.
+    df = df.drop(columns="ocean_proximity")
+     
+    TARGET = "median_house_value"
+    X = df.drop(columns=TARGET)
+    y = df[TARGET]
+     
+    print(X.shape, "| NaN cells:", int(X.isna().sum().sum()), "->", X.isna().sum()[X.isna().sum() > 0].to_dict())
+    print(f"Target: min {y.min():,.0f} | median {y.median():,.0f} | max {y.max():,.0f}")
+    cap = y.max()
+    print(f"[>] Rows stuck at the maximum ({cap:,.0f}): {(y >= cap).sum()} ({(y >= cap).mean():.1%}) "
+          "-> the data was capped, so true prices above it are unknown\n")
+     
+    # ------------------------------------------------------------ 2. Train/test split
+    # No stratify= for a continuous target.
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y, test_size=0.2, random_state=42
+    )
+    
+else:
+    raise ValueError('[>] Invalid option.')
+
+# ------------------------------------------------------------------ 3. Pipeline builds and user setups
+setup = ["alpha", "learning_rate_init", "max_iter", "early_stopping",
+                  "n_iter_no_change", "random_state", "verbose"]
+lin_hyper = ["fit_intercept", "positive", "copy_X", "n_jobs", "tol"]
+defaults = dict(max_iter=1000, alpha=1e-3, early_stopping=True, n_iter_no_change=20)
+f1_name = "f1" if y_train.nunique() == 2 else "f1_macro"
+if chosen_model == 'mlp':
+    stopping = calculate_early_stopping(X_train, y_train)
+    
+CLASS_MODELS = {                                   # the only place the name is typed
+    "mlp": lambda: MLPClassifier(hidden_layer_sizes=(32, 16), alpha=1e-3, max_iter=1000,
+                                 early_stopping=stopping, n_iter_no_change=20, random_state=42, verbose=True),
+    "logistic_regression": lambda: LogisticRegression(max_iter=20000, tol=1e-3, random_state=42),
+    "random_forest": lambda: RandomForestClassifier(n_estimators=300, oob_score=True,random_state=42, n_jobs=-1, max_depth=15),
+    "sgd": lambda: SGDClassifier(loss="log_loss", alpha=1e-4, max_iter=2000, tol=1e-3, random_state=42),
+}
+REG_MODELS = {
+    "linear_regression": lambda: LinearRegression(),
+    "ridge": lambda: Ridge(100.0),
+    "sgd_regressor": lambda: SGDRegressor(
+        loss="huber",
+        epsilon=1.35,
+        penalty="elasticnet",
+        alpha=1e-3,
+        l1_ratio=0.2,
+        random_state=42,
+    ),
+    "transformed_target_sgd": lambda: TransformedTargetRegressor(
+        regressor=SGDRegressor(
+            loss="huber",
+            epsilon=1.35,
+            penalty="elasticnet",
+            alpha=1e-3,
+            l1_ratio=0.2,
+            random_state=42,
+        ),
+        func=np.log1p,
+        inverse_func=np.expm1,
+    ),
+    "transformed_target_ridge": lambda: TransformedTargetRegressor(
+        regressor=Ridge(100.0),
+        func=np.log1p,
+        inverse_func=np.expm1,
+        
+    ),
+    
+}
+
+
+assemble = PipelineAssembly(hyper_setup=setup, mlp_defaults=defaults, linear_hyper=lin_hyper)
+assemble.register(MLPClassifier, "mlp")
+assemble.register(LogisticRegression, "logistic_regression")
+assemble.register(RandomForestClassifier, "random_forest", needs_preproc=False, uses_blob=True)
+assemble.register(SGDClassifier, "sgd")
+
+assemble.register(LinearRegression, "linear_regression", task="regression")
+assemble.register(Ridge, 'ridge', task="regression")
+assemble.register(SGDRegressor, "sgd_regressor", task="regression")
+assemble.register(TransformedTargetRegressor, "transformed_target_ridge", task="regression")
+
+MODEL_LIST = assemble.model_keys(task)
+
+if task == "classification":
+    if chosen_model not in MODEL_LIST:
+        raise ValueError(f"{chosen_model!r} is not a classification model. Choose from {MODEL_LIST}. "
+                         f"Regression models {assemble.model_keys('regression')} need the regression flow "
+                         "(a regression dataset, R2/RMSE metrics, no predict_proba).")
+                         
+db_path = "WOOHOO.db"
+conn = assemble.init_db(db_path)
+import sqlite3
+print(assemble.get_database_path(db_path))   # the exact file being opened
+con = sqlite3.connect(assemble.get_database_path(db_path))
+print([r[1] for r in con.execute("PRAGMA table_info(model_memory)")])
+
+assemble.list_memories(conn)
+best_model = None
+best = None
+
+if task == 'classification':
+    model = CLASS_MODELS[chosen_model]()  
+    no_class_factory = [k for k in MODEL_LIST if k not in CLASS_MODELS]
+    if no_class_factory:                               # a model was registered but nobody told MODELS how to build it
+        raise ValueError(f"registered classification models without a factory in MODELS: {no_class_factory}")
+    
+else:
+    model = REG_MODELS[chosen_model]()
+    no_reg_factory = [k for k in MODEL_LIST if k not in REG_MODELS]
+    if no_reg_factory:                               # a model was registered but nobody told MODELS how to build it
+        raise ValueError(f"registered regression models without a factory in MODELS: {no_reg_factory}")
+
+
+    
+# Imputer + scaler are fitted on training data only (no leakage).
+# Scaling matters a lot for MLPs
+# The scaler is fitted on training data only (no leakage).
+saved, imputer, scaler = assemble.load_model(X, y, like=model)
+if saved is not None:
+    pipe = assemble.build_pipeline(saved, imputer, scaler)
+    assemble.update(pipe, X_train, y_train)
+else:
+    pipe = assemble.new_pipeline(model)
+    # ----------------------------------- 4. fit ---------------------------
+    pipe.fit(X_train, y_train)
+    
+model_params = pipe.named_steps["model"].get_params()
+
+# Option B: By index (the model is usually the last step)
+model_params = pipe[-1].get_params()
+
+print(model_params)
+
+# ---------------------------------------------------------------- 5. Evaluate
+if task != 'regression':
+    y_pred = pipe.predict(X_test)
+    proba = pipe.predict_proba(X_test)                  # keep ALL columns
+    print("Test accuracy:", round(accuracy_score(y_test, y_pred), 4))
+    
+    if len(pipe.classes_) == 2:
+        auc = roc_auc_score(y_test, proba[:, 1])        # column 1 = classes_[1], the positive class
+    else:
+        auc = roc_auc_score(y_test, proba, multi_class="ovr", labels=pipe.classes_)
+    print("Test ROC AUC :", round(auc, 4))
+    print("\nConfusion matrix:\n", confusion_matrix(y_test, y_pred))
+    if class_names:
+        print("\n", classification_report(y_test, y_pred, target_names=class_names))
+
+# ------------------------------------------- 6. (Optional) hyperparameter search
+if chosen_model == 'mlp':
+    scoring = f1_name
+    refit = "f1_macro"
+    param_grid = {
+    "model__hidden_layer_sizes": [(16,), (32,), (32, 16), (64, 32)],
+    "model__alpha": [1e-4, 1e-3, 1e-2],
+    "model__learning_rate_init": [1e-3, 1e-2],
+    }
+
+    # f1_macro averages F1 over the 3 classes (plain "f1" only works for binary).
+
+    if scoring is None or refit is None:
+        advice = suggest_metrics(y_train)               # or prefer="recall", use_probabilities=True
+        print(advice)  
+     
+        grid = GridSearchCV(pipe, param_grid, n_jobs=-1, **advice.grid_kwargs())
+    else:
+        grid = GridSearchCV(pipe, param_grid, cv=5,
+            scoring=f1_name,
+            n_jobs=-1, error_score='raise')
+            
+    grid.fit(X_train, y_train)
+    print("Best params:", grid.best_params_)
+    print("Best CV:", {f1_name})
+    best_model = grid.best_estimator_
+    print("Tuned test accuracy:", round(best_model.score(X_test, y_test), 4), "\n")
+elif chosen_model == 'random_forest':
+    param_dist = {
+    "n_estimators": [200, 300, 500],
+    "max_depth": [None, 4, 6, 8, 12],
+    "min_samples_leaf": [1, 2, 4, 8],
+    "max_features": ["sqrt", "log2", 0.5, 1.0],
+    "class_weight": [None, "balanced_subsample"],
+    }
+    search = RandomizedSearchCV(
+        RandomForestClassifier(random_state=42, n_jobs=-1),
+        param_dist, n_iter=20, cv=5, scoring=f1_name,
+        random_state=42, error_score="raise",
+    )
+    search.fit(X_train, y_train)
+     
+    print("Best params:", search.best_params_)
+    print(f"Best CV {f1_name}:", round(search.best_score_, 4))
+    best_model = search.best_estimator_
+    print("Tuned test accuracy:", round(best_model.score(X_test, y_test), 4), "\n")
+    
+elif chosen_model == 'linear_regression':
+    # ---------------------------------------------------------------- 5. Evaluate
+    def report(name, model, X_, y_):
+        pred = model.predict(X_)
+        rmse = np.sqrt(mean_squared_error(y_, pred))
+        print(f"{name:<22} R2 {r2_score(y_, pred):7.4f} | RMSE ${rmse:>9,.0f} | "
+              f"MAE ${mean_absolute_error(y_, pred):>9,.0f}")
+        return pred
+     
+    # A model that always predicts the training mean. R2 = 0 means "no better than that".
+    baseline = Pipeline([("imputer", SimpleImputer(strategy="median")),
+                         ("model", DummyRegressor(strategy="mean"))]).fit(X_train, y_train)
+    report("always-the-mean (test)", baseline, X_test, y_test)
+    pred_test = report("linear regression (test)", pipe, X_test, y_test)
+    report("linear regression (train)", pipe, X_train, y_train)
+     
+    # IMPORTANT: this file is sorted by location (the first rows are the Bay Area, the
+    # middle ones Los Angeles...). Plain cv=5 cuts it into 5 consecutive blocks, so each
+    # fold tests on a region the model never saw: R2 0.585 with folds from 0.52 to 0.69.
+    # Shuffled folds mix the regions and give the honest picture (about 0.63).
+    # train_test_split already shuffled for us, but cross-validation on the raw file does not.
+    cv_folds = KFold(n_splits=5, shuffle=True, random_state=42)
+    cv = cross_val_score(pipe, X, y, cv=cv_folds, scoring="r2")
+    print("5-fold CV R2 (shuffled):", cv.round(4), "| mean =", round(cv.mean(), 4), "\n")
+     
+    # ------------------------------------------- 6. What did the model learn?
+    # Each coefficient = change in predicted price for +1 standard deviation of that
+    # feature, with the other features held fixed.
+    model = pipe.named_steps["model"]
+    coef = pd.Series(model.coef_, index=X.columns)
+    print(f"Intercept (average predicted price): ${model.intercept_:,.0f}")
+    print("Coefficients (USD per +1 std of the feature):")
+    print(coef.reindex(coef.abs().sort_values(ascending=False).index).round(0).to_string(), "\n")
+     
+    # Features that measure nearly the same thing make coefficients unstable: the model
+    # can trade weight between them, so individual signs/sizes are NOT trustworthy.
+    group = ["total_rooms", "total_bedrooms", "households", "population"]
+    print("Correlation inside the 'size' group (multicollinearity check):")
+    print(X[group].corr().round(2).to_string(), "\n")
+     
+    # ------------------------------------------- 7. Residual diagnostics
+    resid = y_test.to_numpy() - pred_test
+    print(f"Mean residual: ${resid.mean():,.0f}  (should be close to 0)")
+    print(f"Predictions below zero: {(pred_test < 0).sum()} of {len(pred_test)} "
+          "(a line has no floor, a price does)")
+     
+    at_cap = (y_test >= cap).to_numpy()
+    print(f"MAE on capped rows:     ${np.abs(resid[at_cap]).mean():,.0f}  (n={at_cap.sum()})")
+    print(f"MAE on all other rows:  ${np.abs(resid[~at_cap]).mean():,.0f}  (n={(~at_cap).sum()})")
+     
+    # Errors that depend on the price level mean the straight line is the wrong shape.
+    bins = pd.qcut(pred_test, 5, labels=["lowest 20%", "20-40%", "40-60%", "60-80%", "highest 20%"])
+    by_bin = pd.DataFrame({"bin": bins, "resid": resid}).groupby("bin", observed=True)["resid"]
+    print("\nMean error by predicted-price group (+ = model too low):")
+    print(by_bin.mean().round(0).to_string(), "\n")
+     
+    # ------------------------------------------- 8. "Tuning": does regularization help?
+    # LinearRegression has no hyperparameters that matter (fit_intercept, positive).
+    # The real question is whether penalizing large coefficients (Ridge = shrink,
+    # Lasso = shrink + drop features, ElasticNet = mix) beats plain least squares.
+    # The grid swaps the whole final step.
+    param_grid = [
+        {"model": [LinearRegression()], "model__positive": [False, True]},
+        {"model": [Ridge()], "model__alpha": [0.01, 0.1, 1, 10, 100, 1000]},
+        {"model": [Lasso(max_iter=20000)], "model__alpha": [0.001, 0.01, 0.1, 1, 10]},
+        {"model": [ElasticNet(max_iter=20000)], "model__alpha": [0.001, 0.01, 0.1, 1],
+         "model__l1_ratio": [0.2, 0.5, 0.8]},
+    ]
+    grid = GridSearchCV(pipe, param_grid, cv=cv_folds, scoring="r2", n_jobs=-1, error_score="raise")
+    grid.fit(X_train, y_train)
+     
+    res = pd.DataFrame(grid.cv_results_)
+    res["family"] = res["param_model"].map(lambda m: type(m).__name__)
+    best_per_family = res.loc[res.groupby("family")["mean_test_score"].idxmax()]
+    print("Best cross-validated R2 per model family:")
+    print(best_per_family[["family", "mean_test_score", "std_test_score"]]
+          .sort_values("mean_test_score", ascending=False).round(4).to_string(index=False))
+    print("\nWinner:", type(grid.best_params_["model"]).__name__,
+          {k: v for k, v in grid.best_params_.items() if k != "model"})
+    print("Winner test R2:", round(grid.best_estimator_.score(X_test, y_test), 4), "\n")
+    
+elif chosen_model == 'sgd':
+
+    y_pred = pipe.predict(X_test)
+    proba = pipe.predict_proba(X_test)                   # one column per digit
+    print("Test accuracy :", round(accuracy_score(y_test, y_pred), 4))
+    print("Test macro-F1 :", round(f1_score(y_test, y_pred, average="macro"), 4))
+    print("Test ROC AUC  :", round(roc_auc_score(y_test, proba, multi_class="ovr",
+                                                  labels=pipe.classes_), 4))
+     
+    # A 10x10 confusion matrix is hard to read; list the biggest mix-ups instead.
+    cm = confusion_matrix(y_test, y_pred, labels=pipe.classes_)
+    off = [(cm[i, j], pipe.classes_[i], pipe.classes_[j])
+           for i in range(len(cm)) for j in range(len(cm)) if i != j and cm[i, j] > 0]
+    off.sort(reverse=True)
+    print("Most common mistakes (true -> predicted):",
+          ", ".join(f"{t}->{p} x{n}" for n, t, p in off[:4]) or "none", "\n")
+     
+    # ------------------------------------------- 6. The loss decides the model
+    # Same pipeline, different loss. Note which ones can give probabilities.
+    print(f"{'loss':<26}{'CV accuracy':>12}   predict_proba?")
+    for loss in ["log_loss", "modified_huber", "hinge", "squared_hinge", "perceptron"]:
+        m = make(SGDClassifier(loss=loss, alpha=1e-4, random_state=42))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")              # a few losses need >1000 passes to settle
+            s = cross_val_score(m, X, y, cv=cv_folds, scoring="accuracy")
+        has = hasattr(m.named_steps["model"], "predict_proba")
+        print(f"{loss:<26}{s.mean():>12.4f}   {'yes' if has else 'NO (use decision_function)'}")
+    exact = cross_val_score(make(LogisticRegression(max_iter=5000)), X, y, cv=cv_folds, scoring="accuracy")
+    print(f"{'LogisticRegression (exact)':<26}{exact.mean():>12.4f}   yes  <- what log_loss SGD approximates\n")
+     
+    # ------------------------------------------- 7. Scaling: why the scaler is mandatory
+    # SGD takes steps whose size depends on the feature values. If a few columns are
+    # in much bigger units, they dominate every step and the model barely learns.
+    # We simulate that by putting 8 pixel columns in other units (x100), then compare.
+    X_units = X.copy()
+    X_units.iloc[:, :8] = X_units.iloc[:, :8] * 100
+    for label, model in [("WITH scaler   ", make(SGDClassifier(loss="log_loss", random_state=42))),
+                         ("WITHOUT scaler", Pipeline([("model", SGDClassifier(loss="log_loss", random_state=42))]))]:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            s = cross_val_score(model, X_units, y, cv=cv_folds, scoring="accuracy")
+        print(f"8 columns in other units, {label}: CV accuracy {s.mean():.4f}")
+    print()
+     
+    # ------------------------------------------- 8. Learning from a stream: partial_fit
+    # fit() studies ALL the data (many passes). partial_fit() does ONE pass over the batch
+    # you give it and keeps what it learned, so you can feed data as it arrives.
+    # Two rules: pass classes= on the FIRST call (the model cannot see future classes),
+    # and scale with a scaler you fitted beforehand.
+    prep = Pipeline([("imputer", SimpleImputer(strategy="median")),
+                     ("scaler", StandardScaler())]).fit(X_train)
+    Xs_train, Xs_test = prep.transform(X_train), prep.transform(X_test)
+     
+    stream = SGDClassifier(loss="log_loss", alpha=1e-4, random_state=42)
+    order = np.random.RandomState(0).permutation(len(Xs_train))
+    batch = 100
+    print(f"{'samples seen':>13}{'test accuracy':>15}{'t_ (updates)':>14}")
+    for b, start in enumerate(range(0, len(order), batch), start=1):
+        idx = order[start:start + batch]
+        stream.partial_fit(Xs_train[idx], y_train.to_numpy()[idx], classes=np.unique(y))
+        if b % 3 == 0 or start + batch >= len(order):
+            seen = min(start + batch, len(order))
+            print(f"{seen:>13}{stream.score(Xs_test, y_test):>15.4f}{stream.t_:>14,.0f}")
+    print(f"(one pass of streaming reaches {stream.score(Xs_test, y_test):.4f}; "
+          f"the full fit() above reached {accuracy_score(y_test, y_pred):.4f})\n")
+     
+    # ------------------------------------------- 9. Tuning
+    # alpha: regularization strength (bigger = simpler model). Search it on a log scale.
+    # penalty: l2 shrinks weights, l1 zeroes some, elasticnet mixes them.
+    # Only losses that give probabilities, so ROC AUC / predict_proba keep working.
+    param_grid = {
+        "model__loss": ["log_loss", "modified_huber"],
+        "model__penalty": ["l2", "l1", "elasticnet"],
+        "model__alpha": [1e-5, 1e-4, 1e-3, 1e-2],
+    }
+    f1_name = "f1" if y_train.nunique() == 2 else "f1_macro"
+    grid = GridSearchCV(pipe, param_grid, cv=cv_folds, scoring=f1_name, n_jobs=-1, error_score="raise")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")                  # tiny alpha + l1 needs many passes to settle
+        grid.fit(X_train, y_train)
+     
+    res = pd.DataFrame(grid.cv_results_)[["param_model__loss", "param_model__penalty",
+                                          "param_model__alpha", "mean_test_score", "std_test_score"]]
+    res.columns = ["loss", "penalty", "alpha", f"CV {f1_name}", "std"]
+    res["alpha"] = res["alpha"].map(lambda a: f"{a:.0e}")   # 1e-05, not a rounded 0.000
+    print(f"Top 5 of {len(res)} combinations:")
+    print(res.sort_values(f"CV {f1_name}", ascending=False).head(5).round(4).to_string(index=False))
+    print("\nBest params:", grid.best_params_)
+    best = grid.best_estimator_
+    print("Tuned test accuracy:", round(best.score(X_test, y_test), 4), "\n")
+     
+elif chosen_model == 'ridge':
+    # ---------------------------------------------------------------- 6. Evaluate
+    def report(name, model, X_, y_):
+        pred = model.predict(X_)
+        rmse = np.sqrt(mean_squared_error(y_, pred))
+        print(f"{name:<26} R2 {r2_score(y_, pred):7.4f} | RMSE {rmse:6.2f} | "
+              f"MAE {mean_absolute_error(y_, pred):6.2f}")
+     
+    baseline = make(DummyRegressor(strategy="mean"), scale=False).fit(X_train, y_train)
+    ols = make(LinearRegression()).fit(X_train, y_train)
+    cv_folds = KFold(n_splits=5, shuffle=True, random_state=42)
+    report("always-the-mean (test)", baseline, X_test, y_test)
+    report("LinearRegression (test)", ols, X_test, y_test)
+    report("Ridge alpha=1 (test)", pipe, X_test, y_test)
+    report("Ridge alpha=1 (train)", pipe, X_train, y_train)
+    print()
+     
+    # ------------------------------------------- 7. Tune alpha
+    # alpha is the one hyperparameter that matters. Search it on a LOG scale because
+    # its effect is multiplicative (0.01 vs 0.02 is a tiny change, 10 vs 1000 is huge).
+    alphas = np.logspace(-3, 3, 25)
+    grid = GridSearchCV(pipe, {"model__alpha": alphas}, cv=cv_folds, scoring="r2",
+                        n_jobs=-1, error_score="raise")
+    grid.fit(X_train, y_train)
+     
+    curve = pd.Series(grid.cv_results_["mean_test_score"], index=alphas)
+    print("CV R2 along the alpha path (every 3rd value):")
+    print(curve.iloc[::3].round(4).rename_axis("alpha").to_string())
+    alpha_best = grid.best_params_["model__alpha"]
+    print(f"\nBest alpha (highest CV R2) = {alpha_best:.3g} | CV R2 = {grid.best_score_:.4f}")
+     
+    # The curve above is FLAT over a wide range, and the differences along it are far
+    # smaller than the noise of cross-validation, so "the single best alpha" is partly luck.
+    # The standard remedy is the one-standard-error rule: among all alphas whose score is
+    # within one standard error of the best, take the LARGEST (the simplest, most shrunk model).
+    res = pd.DataFrame(grid.cv_results_)
+    i_best = res["mean_test_score"].idxmax()
+    std_err = res.loc[i_best, "std_test_score"] / np.sqrt(cv_folds.get_n_splits())
+    within = res[res["mean_test_score"] >= res.loc[i_best, "mean_test_score"] - std_err]
+    alpha_1se = alphas[within.index.max()]
+    print(f"One-standard-error rule: standard error = {std_err:.4f} -> largest alpha within it = {alpha_1se:.3g}")
+     
+    # A shortcut: RidgeCV finds alpha with an efficient leave-one-out trick, no grid needed.
+    shortcut = make(RidgeCV(alphas=alphas)).fit(X_train, y_train)
+    print(f"RidgeCV shortcut picks alpha = {shortcut.named_steps['model'].alpha_:.3g} "
+          "(a different CV scheme, so it need not match exactly)")
+    best = grid.best_estimator_
+    report("Ridge tuned (test)", best, X_test, y_test)
+    print()
+     
+    # ------------------------------------------- 8. Is Ridge really better than plain OLS?
+    # Same folds for both models, many repeats: compare them fold by fold, not by one lucky split.
+    rkf = RepeatedKFold(n_splits=5, n_repeats=20, random_state=0)
+    r_ols = cross_val_score(make(LinearRegression()), X, y, cv=rkf, scoring="r2")
+    r_rdg = cross_val_score(make(Ridge(alpha=alpha_best)), X, y, cv=rkf, scoring="r2")
+    diff = r_rdg - r_ols
+    print(f"Ridge(alpha={alpha_best:.3g}) - OLS over {len(diff)} paired folds: mean R2 difference "
+          f"{diff.mean():+.4f} (std {diff.std():.4f}) | Ridge wins {np.mean(diff > 0):.0%} of folds")
+    print("-> a gain this small is not a reason to choose Ridge for accuracy alone.\n")
+     
+    # ------------------------------------------- 9. The real benefit: stable coefficients
+    # Refit on 300 bootstrap resamples. If the data barely changed but a coefficient swings
+    # wildly, that coefficient cannot be trusted. Correlated features (s1 & s2, r=0.9) do
+    # exactly that under OLS. Stability depends on alpha, and the alpha that is best for
+    # accuracy is NOT automatically the one that is best for stability, so we show the trade-off.
+    def bootstrap_coef_std(make_model, n=300, seed=0):
+        rng = np.random.RandomState(seed)
+        coefs = []
+        for _ in range(n):
+            idx = rng.randint(0, len(X), len(X))
+            coefs.append(make_model().fit(X.iloc[idx], y.iloc[idx]).named_steps["model"].coef_)
+        return np.std(coefs, axis=0), np.mean(coefs, axis=0)
+     
+    candidates = {
+        "OLS (alpha=0)":                 lambda: make(LinearRegression()),
+        f"Ridge alpha={alpha_best:.3g} (best CV)": lambda: make(Ridge(alpha=alpha_best)),
+        f"Ridge alpha={alpha_1se:.3g} (1-SE rule)": lambda: make(Ridge(alpha=alpha_1se)),
+    }
+    cols = list(X.columns)
+    rows, means = {}, {}
+    for name, factory in candidates.items():
+        sd, mu = bootstrap_coef_std(factory)
+        rows[name] = {"CV R2": cross_val_score(factory(), X, y, cv=rkf, scoring="r2").mean(),
+                      "std of s1": sd[cols.index("s1")], "std of s2": sd[cols.index("s2")],
+                      "mean std (10 coefs)": sd.mean()}
+        means[name] = mu
+    print("Accuracy vs stability (std = how much a coefficient moves between resamples; smaller = steadier):")
+    print(pd.DataFrame(rows).T.round(3).to_string())
+    print("\nAverage s1 / s2 coefficient (large and opposite under OLS = they were fighting each other):")
+    print(pd.DataFrame(means, index=cols).T[["s1", "s2"]].round(1).to_string(), "\n")
+
+elif chosen_model == "sgd_regressor":
+    def report(name, model):
+        pred = model.predict(X_test)
+        rmse = np.sqrt(mean_squared_error(y_test, pred))
+        print(f"{name:<28} R2 {r2_score(y_test, pred):7.4f} | RMSE ${rmse:7,.0f} | "
+              f"MAE ${mean_absolute_error(y_test, pred):6,.0f}")
+              
+    def summary(label, pr):
+        """one line: overall quality + how the error looks at both ends of the price range"""
+        rel = {g: 100 * np.mean(np.abs(y_test[groups == g] - pr[groups == g])) / y_test[groups == g].mean()
+               for g in ("cheapest 20%", "priciest 20%")}
+        print(f"{label:<28} R2 {r2_score(y_test, pr):.4f} | MAE ${mean_absolute_error(y_test, pr):5,.0f} | "
+              f"below $0: {int((pr < 0).sum()):4d} | error as % of price: cheapest {rel['cheapest 20%']:.0f}%, "
+              f"priciest {rel['priciest 20%']:.0f}%")
+     
+     
+    baseline = make(DummyRegressor(strategy="mean")).fit(X_train, y_train)
+    exact = make(LinearRegression()).fit(X_train, y_train)
+    report("always-the-mean", baseline)
+    report("LinearRegression (exact)", exact)
+    report("SGDRegressor (test)", pipe)
+    print("-> the same answer: SGD found what the exact formula finds.\n")
+    
+    # ------------------------------------------- 5. The loss, and the units of epsilon
+    # huber and epsilon_insensitive have a threshold `epsilon` that is measured in the units
+    # of the TARGET. Prices are in dollars, so scikit-learn's default epsilon=0.1 means
+    # "treat errors above 10 cents as large", which is every error. Watch what happens.
+    def try_model(label, model, fit_X=X_train, fit_y=y_train):
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            model.fit(fit_X, fit_y)
+        pred = model.predict(X_test)
+        bad = sum("converge" in str(x.message) for x in w)
+        print(f"{label:<52} R2 {r2_score(y_test, pred):8.4f} | MAE ${mean_absolute_error(y_test, pred):6,.0f}"
+              f" | {'did NOT converge' if bad else 'converged'}")
+     
+    print("Loss and epsilon, target in DOLLARS:")
+    try_model("huber, epsilon=0.1 (the default: ten cents)", make(SGDRegressor(loss="huber", random_state=42)))
+    try_model("huber, epsilon=1000 (a thousand dollars)", make(SGDRegressor(loss="huber", epsilon=1000, random_state=42)))
+    try_model("epsilon_insensitive, epsilon=100", make(SGDRegressor(loss="epsilon_insensitive", epsilon=100, random_state=42)))
+     
+    # The other fix: rescale the target, so that "0.1" means a tenth of a standard deviation.
+    # TransformedTargetRegressor does that and converts predictions back to dollars.
+    # NOTE: your memory system cannot store this wrapper (see the end of the answer), so for
+    # huber prefer the epsilon-in-dollars fix above.
+    scaled = lambda loss, eps: TransformedTargetRegressor(
+        regressor=make(SGDRegressor(loss=loss, epsilon=eps, random_state=42)), transformer=StandardScaler())
+    try_model("huber, epsilon=0.1 on a SCALED target", scaled("huber", 0.1))
+    try_model("epsilon_insensitive, eps=0.1, SCALED target", scaled("epsilon_insensitive", 0.1))
+    print("-> squared_error never cared (section 4); the robust losses care a lot.\n")
+     
+    # ------------------------------------------- 6. Learning from a stream: partial_fit
+    # One pass over each batch, keeping what was learned. No classes= needed for a regressor.
+    prep = Pipeline([("imputer", SimpleImputer(strategy="median")),
+                     ("scaler", StandardScaler())]).fit(X_train)
+    Xs_train, Xs_test = prep.transform(X_train), prep.transform(X_test)
+    stream = SGDRegressor(loss="squared_error", random_state=42)
+    batch = 4000
+    print(f"{'samples seen':>13}{'test R2':>10}{'t_ (updates)':>14}")
+    n_batches = int(np.ceil(len(Xs_train) / batch))
+    for b, start in enumerate(range(0, len(Xs_train), batch), start=1):
+        stream.partial_fit(Xs_train[start:start + batch], y_train.to_numpy()[start:start + batch])
+        if b in (1, 2, 4, 8) or b == n_batches:
+            print(f"{min(start + batch, len(Xs_train)):>13}{stream.score(Xs_test, y_test):>10.4f}{stream.t_:>14,.0f}")
+    print(f"(exact LinearRegression: {exact.score(X_test, y_test):.4f})\n")
+     
+    # ------------------------------------------- 7. Learning-rate schedule and averaging
+    # eta0 is the starting step size. Too small = slow. Too big = the weights EXPLODE, and with a
+    # target in the thousands the gradients are large, so "too big" arrives early: a step size that
+    # is harmless for a target between 0 and 1 can destroy the model here. average=True returns the
+    # average of the weights over time instead of the last ones, which removes most of the jitter.
+    print(f"{'setting':<40}{'CV R2':>8}{'std':>8}")
+    for label, kw in [("invscaling, eta0=0.01 (default)", dict()),
+                      ("constant, eta0=0.001", dict(learning_rate="constant", eta0=0.001)),
+                      ("constant, eta0=0.05", dict(learning_rate="constant", eta0=0.05)),
+                      ("adaptive, eta0=0.01", dict(learning_rate="adaptive", eta0=0.01)),
+                      ("default + average=True", dict(average=True))]:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            s = cross_val_score(make(SGDRegressor(random_state=42, **kw)), X, y, cv=cv_folds, scoring="r2")
+        shown = (f"{s.mean():>8.4f}{s.std():>8.4f}" if s.mean() > -1
+                 else f"{'DIVERGED':>8}   (R2 = {s.mean():.0e})")
+        print(f"{label:<40}{shown}")
+    print()
+     
+    # ------------------------------------------- 8. Tuning
+    # squared_error has no epsilon to tune; huber does, and in DOLLARS. A list of dicts lets
+    # each loss search only the settings that apply to it.
+    penalties, alphas = ["l2", "l1", "elasticnet"], [1e-6, 1e-5, 1e-4, 1e-3]
+    param_grid = [
+        {"model__loss": ["squared_error"], "model__penalty": penalties, "model__alpha": alphas},
+        {"model__loss": ["huber"], "model__epsilon": [100.0, 1000.0],
+         "model__penalty": penalties, "model__alpha": alphas},
+    ]
+    grid = GridSearchCV(pipe, param_grid, cv=cv_folds, scoring="r2", n_jobs=-1, error_score="raise")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")       # tiny alpha + l1 needs many passes to settle
+        grid.fit(X_train, y_train)
+     
+    res = pd.DataFrame(grid.cv_results_)
+    res["alpha"] = res["param_model__alpha"].map(lambda a: f"{a:.0e}")
+    res["epsilon"] = res["param_model__epsilon"].map(lambda e: "-" if pd.isna(e) else f"{e:g}")
+    top = res.sort_values("mean_test_score", ascending=False).head(5)
+    print(f"Top 5 of {len(res)} combinations (R2, 5-fold):")
+    print(top[["param_model__loss", "param_model__penalty", "alpha", "epsilon", "mean_test_score"]]
+          .rename(columns={"param_model__loss": "loss", "param_model__penalty": "penalty",
+                           "mean_test_score": "CV R2"}).round(4).to_string(index=False))
+    best_by_loss = res.groupby("param_model__loss")["mean_test_score"].max()
+    print("\nBest CV R2 per loss:", {k: round(v, 4) for k, v in best_by_loss.items()})
+    print("-> huber has nothing to fix here: only 2 bad rows among 53,940. Robust losses pay off when\n"
+          "   a real share of the targets is corrupted, not for a couple of typos.")
+    best = grid.best_estimator_
+    print("\nBest params:", grid.best_params_)
+    print(f"Tuned test R2: {best.score(X_test, y_test):.4f}\n")
+    
+    # ------------------------------------------- 9. Where a straight line fails
+    # R2 = 0.86 is a single number for ALL diamonds. Break the error down by price group.
+    pred = best.predict(X_test)
+    print(f"Predictions below $0: {int((pred < 0).sum())} of {len(pred):,}  (a line has no floor; a price does)")
+    groups = pd.qcut(y_test, 5, labels=["cheapest 20%", "20-40%", "40-60%", "60-80%", "priciest 20%"])
+    err = pd.DataFrame({"g": groups, "abs": np.abs(y_test - pred), "price": y_test})
+    by = err.groupby("g", observed=True).agg(mean_price=("price", "mean"), MAE=("abs", "mean"))
+    by["error as % of price"] = 100 * by["MAE"] / by["mean_price"]
+    print(by.round(0).astype({"mean_price": int, "MAE": int}).to_string(), "\n")
+    print("-> the same dollar error is a huge share of a cheap diamond's price. Price is multiplicative\n"
+          "   (twice the carat is far more than twice the price): modelling log(price) and adding\n"
+          "   cut/color/clarity are the real upgrades, not a different optimiser.\n")
+          
+    # ------------------------------------------- 10. The fix: model log(price)
+    # Price is multiplicative (twice the carat is far more than twice the price). A straight line on
+    # log(1 + price) turns that into something linear, and expm1 converts the answer back to dollars,
+    # so a prediction can never be below zero. Same tuned model, only the target changes.
+    log_model = make(TransformedTargetRegressor(regressor=clone(best.named_steps["model"]),
+                                                func=np.log1p, inverse_func=np.expm1)).fit(X_train, y_train)
+    summary("tuned, price in dollars", pred)
+    summary("tuned, log(price)", log_model.predict(X_test))
+    print("-> R2 in dollars drops a little (the model now minimises log error, not dollar error),\n"
+          "   but the negatives disappear and the cheap diamonds stop being the worst-predicted ones.\n"
+          "   Adding cut/color/clarity is the other real upgrade.\n")
+    
+             
+elif chosen_model == 'logistic_regression':
+    param_grid = [
+    {
+        "model__solver": ["lbfgs"],
+        "model__l1_ratio": [0],
+        "model__C": [0.001, 0.01, 0.1, 1, 10, 100],
+        "model__class_weight": [None, "balanced"],
+    },
+    {
+        "model__solver": ["saga"],
+        "model__l1_ratio": [0.5, 1],
+        "model__C": [0.01, 0.1, 1, 10, 100],
+        "model__class_weight": [None, "balanced"],
+    },
+    
+    ]
+    # Classes are mildly imbalanced (63/37), and "malignant" matters most, so we
+    # optimise F1; swap in "accuracy" or "roc_auc" if you prefer.
+    grid = GridSearchCV(pipe, param_grid, cv=5, scoring=f1_name, n_jobs=-1, error_score='raise')
+    grid.fit(X_train, y_train)
+ 
+    print("Best params:", grid.best_params_)
+    print("Best CV F1 :", round(grid.best_score_, 4))
+    best_model = grid.best_estimator_
+    print("Tuned test accuracy:", round(best_model.score(X_test, y_test), 4), "\n")
+else:
+    pass
+    
+# save model:
+if saved is None:
+    assemble.save_model(conn, X, y, best_model if best_model is not None else pipe)
+else:
+    print('[>] Saved model loaded, saving model is not needed')
+
+
+# ----------------------------------------------------------- 7. New predictions
+best_model = best_model if best_model is not None else pipe
+
+
+if sample == 'diabetes':
+    new_patients = pd.DataFrame([
+    {"Pregnancies": 2, "Glucose": 120, "BloodPressure": 70, "SkinThickness": 25,
+     "Insulin": 80, "BMI": 28.5, "DiabetesPedigreeFunction": 0.35, "Age": 30},
+    {"Pregnancies": 8, "Glucose": 183, "BloodPressure": 64, "SkinThickness": 0,
+     "Insulin": 0, "BMI": 23.3, "DiabetesPedigreeFunction": 0.67, "Age": 54},
+    ])
+    # Treat impossible zeros as missing, same as in training
+    new_patients[cols_with_hidden_nan] = new_patients[cols_with_hidden_nan].replace(0, np.nan)
+
+    pred = best_model.predict(new_patients)
+    proba = best_model.predict_proba(new_patients)[:, 1]
+    for r in assemble.explain_predictions(best_model, new_patients, {0: "No diabetes", 1: "Diabetes"}, top_k=1):
+        print(r["name"], r["confidence"])
+
+    # Three hand-written wines (values taken from typical rows of each cultivar).
+if sample == 'wine':
+    new_wines = pd.DataFrame([
+    [14.23, 1.71, 2.43, 15.6, 127, 2.80, 3.06, 0.28, 2.29, 5.64, 1.04, 3.92, 1065],
+    [12.37, 0.94, 1.36, 10.6,  88, 1.98, 0.57, 0.28, 0.42, 1.95, 1.05, 1.82,  520],
+    [13.71, 5.65, 2.45, 20.5,  95, 1.68, 0.61, 0.52, 1.06, 7.70, 0.64, 1.74,  740],
+    ], columns=X.columns)
+
+    pred = best_model.predict(new_wines)
+    proba = best_model.predict_proba(new_wines)      # one probability per class
+
+    wine_names = dict(zip(range(3), class_names))
+    for r in assemble.explain_predictions(best_model, new_wines, wine_names, top_k=2):
+        print(r["name"], r["ranking"])
+
+if sample == 'breast_cancer':
+    class_means = X_train.groupby(y_train).mean()
+    new_samples = pd.DataFrame([class_means.loc[0], class_means.loc[1]]).reset_index(drop=True)
+    names = dict(zip(best_model.classes_, class_names))
+    
+    pred = best_model.predict(new_samples)
+    proba = best_model.predict_proba(new_samples)
+    
+    for i, (p, pr) in enumerate(zip(pred, proba)):
+        probs = ", ".join(f"{names[c]}={v:.3f}" for c, v in zip(best_model.classes_, pr))
+        print(f"Sample {i + 1}: predicted {names[p]}  ({probs})")
+        
+if sample == 'california_housing' and task == 'regression':
+    new_districts = pd.DataFrame([
+    {"longitude": -122.23, "latitude": 37.88, "housing_median_age": 41, "total_rooms": 880,
+     "total_bedrooms": 129, "population": 322, "households": 126, "median_income": 8.3},
+    {"longitude": -118.30, "latitude": 34.05, "housing_median_age": 20, "total_rooms": 3000,
+     "total_bedrooms": np.nan, "population": 2500, "households": 800, "median_income": 2.5},
+     ])
+     
+    # predict() returns plain numbers. The missing total_bedrooms is filled by the
+    # pipeline's imputer, exactly as in training.
+    for i, p in enumerate(pipe.predict(new_districts), start=1):
+        print(f"District {i}: predicted median house value = ${p:,.0f}")
+        
+if sample == 'pixels':
+    best = best if best is not None else pipe
+    names = {c: f"digit {c}" for c in best.classes_}
+    samples = X_test.iloc[:3]
+    pred = best.predict(samples)
+    proba = best.predict_proba(samples)
+    for i, (p, pr) in enumerate(zip(pred, proba), start=1):
+        top = np.argsort(pr)[::-1][:3]
+        shown = ", ".join(f"{names[best.classes_[j]]}={pr[j]:.2f}" for j in top)
+        print(f"Image {i}: predicted {names[p]}  (true: {y_test.iloc[i - 1]})  top 3: {shown}")
+        
+        
+if sample == 'progression' and task == 'regression':
+    best = best if best is not None else pipe
+    new_patients = pd.DataFrame([
+    {"age": 50, "sex": 2, "bmi": 28.0, "bp": 100, "s1": 200, "s2": 120, "s3": 50, "s4": 4.0, "s5": 5.0, "s6": 90},
+    {"age": 30, "sex": 1, "bmi": 21.0, "bp": 80,  "s1": 170, "s2": 95,  "s3": 60, "s4": 3.0, "s5": 4.2, "s6": 80},
+    ])
+    # predict() returns a plain number per row: the predicted progression score.
+    for i, p in enumerate(best.predict(new_patients), start=1):
+        print(f"Patient {i}: predicted disease progression = {p:.1f}")
+        
+
+if sample == 'diamond_cost' and task == 'regression':
+    best = best if best is not None else pipe
+    new_diamonds = pd.DataFrame([
+    {"carat": 0.5, "depth": 61.8, "table": 56.0, "x": 5.1, "y": 5.12, "z": 3.16},
+    {"carat": 1.5, "depth": 62.4, "table": 58.0, "x": 7.3, "y": 7.35, "z": np.nan},   # z missing
+    ])
+    # predict() returns plain dollar amounts; the missing z is filled by the pipeline's imputer.
+    for i, p in enumerate(best.predict(new_diamonds), start=1):
+        print(f"Diamond {i}: predicted price = ${p:,.0f}")
+         
+    
+
 # net is the SNNNetwork Class, and Encoder is PoissonEncoder, both are required for Prediction and must be passed in this function, consider saving the SNN net and the encoder using json for later use.
 # Small Note:
 # - This architecture is not guaranteed to work best for Classifying tabular datas, its good for time series event based activity classification.
