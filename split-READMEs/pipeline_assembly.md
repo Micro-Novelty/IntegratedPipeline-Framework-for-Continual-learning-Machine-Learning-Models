@@ -71,10 +71,10 @@ MODEL = {model_name: lambda: MLPClassifier(hidden_layer_sizes=(32, 16), alpha=1e
         } 
 # NOTE:
 # using this dictionary setup is a must to let PipelineAssembly do a correct model retrieval. (User can change MLPClassifier into other models the user want)
-# define your MLP and its hyperparams inside MODEL Dict, Note that the params, hyperparams and arguments used in the MLP class have the same similarity like the previous (defaults) dictionary.
+# define MLP instance and its hyperparams inside MODEL Dict, Note that the params, hyperparams and arguments used in the MLP class have the same similarity as in the previous (defaults) dictionary.
 # MODEL can store many MLP class more than 1 inside the dictionary, allowing users to save as many models as possible.
 # for example here we only use 1 MLP Model.
-# ex: 5 separate MLP class, requires 5 separate model_name string you need to create.
+# ex: 5 separate MLP class, requires 5 separate model_name strings you need to create, and pass all the MLP classes into the MODEL dictionary with its respective model_name string for each MLP model.
 
 # choose the model based on model_name string.
 chosen_model = MODEL[model_name]()  # <- pass with extra ().
