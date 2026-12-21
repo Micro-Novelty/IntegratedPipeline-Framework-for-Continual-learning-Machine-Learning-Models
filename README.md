@@ -21,6 +21,7 @@ AbstractIntegratedModule is Python machine learning framework that **provides an
 > [!IMPORTANT]
 > This framework does not provide a standalone, new novel Deep-learning algorithms for a near-perfect continual learning behavior Model, it is a Python Framework that utilized SQlite database as a way to save Memory and provide an instruction to build a stateful continual learning memory augmented Machine learning model.
 > The provided capability of continual learning does not provides the Model with "greater accuracy" than baseline Models, this framework is intented to provide consistent accuracies for Machine learning Models using external memory (SQlite database) across different tasks while continuously training using the provided samples.
+
 > NOTE:
 > The framework provides 2 main modules, PipelineAssembly for creating external memory for scikit-learn models, and IntegratedPipeline for regular built-in models inside the framework that is already augmented with external database (see intro below).
 > - This Framework requires a machine that supports Python with RAM above > 2 GB and free memory storage > 8 GB for faster continuous training on classification tasks (Does not work or perform worse in smaller more constrained Single Board Computers with lower RAM <256 MB and memory storage < 2 GB), works stable accross ARM and x86-64 architectures.
