@@ -16,11 +16,13 @@ ________________________________________________________________________________
 _________________________________________________________________________________________________
 
 ### [Intro]:
-AbstractIntegratedModule is Python Machine Learning framework that **provides a ML Model that is backed by *external augmented memory* from SQLite Database to store weights, each memory inside the Model is auditable, transparent, and allows user to create a different memory for the Model to learn new things, without overwriting the *previous saved, trained weights* inside the SQlite Database from different tasks**. Users can firstly train the Model, and load the required weights for that specific memory name for later usage, train the current Model with another task while preserving the previous trained weights as memory inside the SQlite Database.
+AbstractIntegratedModule is Python machine learning framework that **provides an external memory for python scikit-learn library and regular ML Models (MLP, Transformer) that is already backed by *external memory* from SQLite Database to store weights as memory, each memory inside the Model is auditable, transparent, and allows user to create a different memory for the Model to learn new things, without overwriting the *previous saved, trained weights* inside the SQlite Database from different tasks**. Users can firstly train the model, and load the required weights for that specific memory name for later usage, train the current Model with another task while preserving the previous trained weights as memory inside the SQlite Database.
+
 > [!IMPORTANT]
 > This framework does not provide a standalone, new novel Deep-learning algorithms for a near-perfect continual learning behavior Model, it is a Python Framework that utilized SQlite database as a way to save Memory and provide an instruction to build a stateful continual learning memory augmented Machine learning model.
-> The provided capability of continual learning does not provides the Model with "greater accuracy" than baseline Models, this framework is intented to provide consistent accuracies for Machine learning Models using external memory (SQlite database) across different tasks while continuously training using general samples.
-> Note:
+> The provided capability of continual learning does not provides the Model with "greater accuracy" than baseline Models, this framework is intented to provide consistent accuracies for Machine learning Models using external memory (SQlite database) across different tasks while continuously training using the provided samples.
+> NOTE:
+> The framework provides 2 main modules, PipelineAssembly for creating external memory for scikit-learn models, and IntegratedPipeline for regular built-in models inside the framework that is already augmented with external database (see intro below).
 > - This Framework requires a machine that supports Python with RAM above > 2 GB and free memory storage > 8 GB for faster continuous training on classification tasks (Does not work or perform worse in smaller more constrained Single Board Computers with lower RAM <256 MB and memory storage < 2 GB), works stable accross ARM and x86-64 architectures.
 > - This Framework is made to be used for local tasks where fast continuous training can be made as a background backend process, assuming user has time to wait for training to be completed and NOT intended to be used for tasks requiring very fast decision making (in milisencond range).
 > - Continuous Training requires higher RAM usage for regression tasks (Consider to batch samples to smaller samples, and feed to the Model one after another to form smaller memories).
@@ -34,8 +36,119 @@ AbstractIntegratedModule is Python Machine Learning framework that **provides a 
 [![Open Issues](https://img.shields.io/github/issues-raw/Micro-Novelty/IntegratedPipeline-Framework-for-Continual-learning-Machine-Learning-Models?label=Open%20Issues)](https://github.com/Micro-Novelty/IntegratedPipeline-Framework-for-Continual-learning-Machine-Learning-Models/issues)
 ![Security](https://img.shields.io/badge/security-scanned-green.svg)
 
-_________________________________________________________________________________
-<img width="800" height="400" alt="Continual Learning Memory Map (1)" src="https://github.com/user-attachments/assets/c0a97e77-5f2d-4dc6-bbee-a8b0a87abaf3" />
+__________________________________________________________________________________________________
+
+### PipelineAssembly intro:
+- PipelineAssembly is a helper module specifically designed for providing a way to build regular scikit-learn (sklearn) Pipelines that contains sklearn models (MLP, Transformer. RandomForest) that each Model parameters and weights inside the regular Pipeline is already registered to be saved into an external memory (SQLite database). In short, this module is a gateway to connect to the SQLite database to form stateful continual learning behavior specifically designed for sklearn models.
+
+- Benefits:
+  - Saving model parameters and arguments are cheap without quickly accumulate as storage bloat as it was converted to binary (BLOB) inside the SQLite database and JSON for simpler parameter arguments.
+  - Model parameters retrieval only requires user to only pass the X, y samples and the model used, as arguments to the save_to_database() function, no constant memory strings to remember load saved parameters and weights. This provides user flexibility allowing them to continuously train their single model on other samples without creating its own specific memory name strings for each saved Model parameters.
+
+### Architectural flow:
+<img width="800" height="500" alt="Alur PipelineAssembly Empat Langkah" src="https://github.com/user-attachments/assets/0d9e1f7e-6736-40f6-ace0-69b6d876863c" />
+________________________________________________________________________________________________
+
+### Requirements:
+- Python v3.11 - 3.14
+- Scikit-learn version >= 1.5
+- Classification or regression samples.
+
+- Supported scikit-learn models to use PipelineAssembly:
+
+   A. Classification models:
+   - MLPClassifier,
+   - RandomForestClassifier,
+   - LogisticRegression,
+   - SGDClassifier
+
+   B. Regression models:
+   - LinearRegression,
+   - Ridge,
+   - SGDRegressor,
+   - TransformedTargetRegressor with regressor Ridge model,
+   - TransformedTargetRegressor with regressor SGDRegressor models
+     
+   - > Scikit-learn models that aren't listed above are not supported to run PipelineAssembly (Future updates will guarantee).
+
+
+### Quick usage:
+- Example using single MLP model:
+```python
+# ____________ imports  _____________
+from sklearn.neural_network import MLPClassifier
+from AbstractIntegratedModule import PipelineAssembly
+from sklearn.model_selection import train_test_split
+
+X, y = "All your samples here"
+X_train, X_test, y_train, y_test = train_test_split(
+        X, y, test_size=0.2, random_state=42
+    )  # split the data (important).
+
+
+# _____________ init _______________
+# put all your mlp hyperparams you will use for training and prediction inside this (defaults) dictionary:
+defaults = dict(max_iter=1000, alpha=1e-3, early_stopping=False, n_iter_no_change=20) 
+
+# initialize PipelineAssembly:
+mod = PipelineAssembly(mlp_defaults=defaults)
+model_name = "mlp" # "mlp" name is freely customizable, can be change to any name (Must be str).
+
+# register to PipelineAssembly, pass only the Model name (instance) and model_name:
+mod.register(MLPClassifier, model_name) 
+
+# database setup:
+db_path = "memory_storage.db" # path to your sqlite database.
+conn = mod.init_db(db_path) # create the database and connections, pass db_path as argument.
+
+mod.list_memories(conn) 
+# utility function to list memories inside the database, pass conn as argument.
+
+# ___________________ model setup ____________________________________
+# put the MLP and its params here:
+MODEL = {model_name: lambda: MLPClassifier(hidden_layer_sizes=(32, 16), alpha=1e-3, max_iter=1000,
+                                 early_stopping=False, n_iter_no_change=20, random_state=42, verbose=True)
+        } 
+# NOTE:
+# using this dictionary setup is a must to let PipelineAssembly do a correct model retrieval. (User can change MLPClassifier into other models the user want)
+# define MLP instance and its hyperparams inside MODEL Dict, Note that the params, hyperparams and arguments used in the MLP class have the same similarity as in the previous (defaults) dictionary.
+# MODEL can store many MLP class more than 1 inside the dictionary, allowing users to save as many models as possible.
+# for example here we only use 1 MLP Model.
+# ex: 5 separate MLP class, requires 5 separate model_name strings you need to create, and pass all the MLP classes into the MODEL dictionary with its respective model_name string for each MLP model.
+
+# choose the model based on model_name string.
+chosen_model = MODEL[model_name]()  # <- pass with extra ().
+
+
+# ________________________ Model parameters and weights retrieval ________________________
+# like= parameter is used to load the model instance saved in database.
+saved_model, saved_imputer, saved_scaler = mod.load_model(X, y, like=chosen_model)
+
+# if saved_model is not None, the imputer and scaler is guaranteed to exist.
+if saved_model is not None:
+    # This function assembles a new Pipeline with the saved model parameters and weights.
+    pipeline = mod.build_pipeline(saved, imputer, scaler)   
+    # preprocess with the loaded imputer and scaler (IMPORTANT FUNCTION) after build_pipeline().
+    mod.update(pipeline, X_train, y_train)
+
+else:
+    # Build entirely new Pipeline() class with the Model you want
+    pipeline = mod.new_pipeline(chosen_model)
+    pipeline.fit(X_train, y_train)
+
+# ____________________________ Save Model parameters __________________________
+# only save if saved_model is fully None.
+if saved_model is None:
+    # pass conn, samples, and your pipeline:
+    mod.save_model(conn, X, y, pipeline)
+else:
+    # skip saving the model parameters if previous model parameters are loaded.
+    print('[>] Saved model loaded, saving model is not needed')
+
+```
+
+- See other usage examples using PipelineAssembly with other Models (RandomForest, LogisticRegression, etc):
+  - path: [pipeline_assembly_documentation.md](split-READMEs/pipeline_assembly.md)
 
 __________________________________________________________________________________
 
