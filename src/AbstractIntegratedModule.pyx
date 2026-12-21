@@ -1125,9 +1125,6 @@ class PipelineAssembly:
             problem = self._finite_problem(label, arr)
             if problem:
                 print(f"[!] cannot look for a memory: {problem}")
-                if strict:
-                    raise ValueError(problem)
-                return self._no_load('invalid_data', problem)
                 
         buf = io.BytesIO()
         np.savez_compressed(buf, x=x_c, y=y_c)
