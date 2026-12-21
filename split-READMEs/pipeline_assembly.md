@@ -1,9 +1,9 @@
 ### Functions explanations:
 - Functions that are important for initiating external memory setup:
 
-- **register(model_instance, model_name)**: model_instance MLPClassifier, LinearRegression (without ()), model_name is a str. this function is used to register a model with the respective model_name.
-- **init_db(path_to_db)**: path_to_db = path to where database is inside user computer. this function is used to initialize a single SQlite database inside the user computer automatically.
-- **load_model(X, y, like=model_chosen**: X, y are user samples, like = model instance and params inside MODEL dict. this function is used load the saved parameters into a brand new model, where the brand new model will have an intact parameters from previous training, making it suitable for prediction. 
+- **register(model_instance, model_name)**: model_instance MLPClassifier, LinearRegression (without ()), model_name is a str. This function is used to register a model with the respective model_name.
+- **init_db(path_to_db)**: path_to_db = path to where database is inside user computer. This function is used to initialize a single SQlite database inside the user computer automatically.
+- **load_model(X, y, like=model_chosen**: X, y are user samples, like = model instance and params inside MODEL dict. This function is used load the saved parameters into a brand new model, where the brand new model will have an intact parameters from previous training, making it suitable for prediction. 
 - **build_pipeline(saved_model, saved_imputer, saved_scaler)**: saved_model, saved_imputer, saved_scaler contains saved parameters that is loaded into Pipeline class needed for training and predictions.
 - **update(loaded_pipeline, X_train, y_train)**: loaded_pipeline = a Pipeline class that contains a single model that contains a loaded parameters from previous load_model(). X_train and y_train are split samples from train_test_split()
 - **new_pipeline(model)**: its function is to create a new Pipeline class if no saved model parameters are located in the database, model argument is the users model that will be placed inside Pipeline.
