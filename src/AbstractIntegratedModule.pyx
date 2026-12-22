@@ -1484,7 +1484,7 @@ class PipelineAssembly:
             raise TypeError('[>] Path to database is missing, consider call PipelineAssembly.init_db(db_path)')
         if conn is None:
             with closing(self.init_db(db_path)) as conn:
-	            rows = conn.execute("""SELECT memory_name, model_type, x_shape, y_shape, sklearn_version,
+                rows = conn.execute("""SELECT memory_name, model_type, x_shape, y_shape, sklearn_version,
 	                                          created_at, LENGTH(model_sample) + COALESCE(LENGTH(model_blob), 0)
 	                                   FROM model_memory ORDER BY created_at DESC, rowid DESC""").fetchall()
         else:
