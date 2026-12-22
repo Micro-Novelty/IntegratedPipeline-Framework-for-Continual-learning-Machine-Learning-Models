@@ -1132,15 +1132,15 @@ class PipelineAssembly:
         digest = self._name_digest(fingerprint, X)
         params["name_digest"] = digest
         if conn is None:
-	        with closing(self.init_db(self.db_path)) as conn:
-	            # same data (and column names) -> same name -> the new row REPLACES the old one;
-	            # any other data -> a different name -> a new row for the similarity search to rank
-	            name = name or self._auto_name(conn, key, digest)
-	            if blob is not None:
-	                params["blob_hmac"] = self._sign_blob(self._blob_secret(create=True), name, key, blob)
-	            with conn:
-	 
-	                conn.execute(
+            with closing(self.init_db(self.db_path)) as conn:
+                # same data (and column names) -> same name -> the new row REPLACES the old one;
+                # any other data -> a different name -> a new row for the similarity search to rank
+                name = name or self._auto_name(conn, key, digest)
+                if blob is not None:
+                    params["blob_hmac"] = self._sign_blob(self._blob_secret(create=True), name, key, blob)
+                with conn:
+                    
+                    conn.execute(
 	                    "INSERT OR REPLACE INTO model_memory "
 	                    "(memory_name, model_sample, model_type, x_shape, y_shape, params, "
 	                    "sklearn_version, data_fingerprint, model_blob, created_at) "
