@@ -1354,9 +1354,9 @@ class PipelineAssembly:
         'invalid_data', 'untrusted_blob' (last_error holds the reason for the last three), and last_match is None
         unless this call loaded something. strict=True re-raises those errors instead of returning None.
         threshold: with require_exact=False, the minimum data_similarity (0..1) for a memory to be accepted."""
-        samples_none = x is None or y is None or like 
+        samples_none = x is None or y is None or like is None
         if samples_none:
-            print('[>] Some samples are None or model instance is missing, cannot proceed to save models')
+            raise TypeError('[>] Some samples are None or model instance is missing, cannot proceed to save models')
     
         if self.db_path is None:
             raise TypeError('[>] Path to database is missing, consider call PipelineAssembly.init_db(db_path)')
