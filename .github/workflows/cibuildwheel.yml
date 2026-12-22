@@ -364,7 +364,7 @@ jobs:
   # ─────────────────────────────────────────────
   build-macos:
     name: Build macOS wheels (x86_64 + arm64)
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 30
     needs: [cythonize, build-rust-wheels]
     env:
