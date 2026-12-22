@@ -120,8 +120,7 @@ except ImportError as e:
 # ----------------------------------- FIRST PART OF THE LIBRARY BELOW -----------------
 
 
-# ---- memory pipeline -----
-_SCHEMA_ = """CREATE TABLE IF NOT EXISTS model_memory (
+_SCHEMA = """CREATE TABLE IF NOT EXISTS model_memory (
     memory_name TEXT PRIMARY KEY,
     model_sample BLOB,
     model_type TEXT,
@@ -138,7 +137,7 @@ _SCHEMA_VERSION = 2
 _ADDED_COLUMNS = {"model_sample": "BLOB", "model_type": "TEXT", "x_shape": "TEXT", "y_shape": "TEXT",
                   "sklearn_version": "TEXT", "data_fingerprint": "TEXT", "model_blob": "BLOB",
                   "created_at": "TIMESTAMP"}
-                  
+ 
 # ------------------------------------------------------------------ registry
 @dataclass(frozen=True)
 class ModelSpec:
@@ -155,7 +154,6 @@ class ModelSpec:
                                   # from the saved state; "inherit": a composite, ask the inner model; None: custom
     partial_classes: bool = False # may update() get a batch that lacks some of the known classes?
  
- 
 @dataclass
 class MetricAdvice:
     primary: str                                   # use as refit=
@@ -163,30 +161,102 @@ class MetricAdvice:
     cv: int                                        # safe number of folds
     reasons: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
-
+ 
     def grid_kwargs(self):
         """Ready to unpack: GridSearchCV(pipe, grid, **advice.grid_kwargs())"""
         return dict(scoring=self.scoring, refit=self.primary, cv=self.cv)
-
+ 
     def __str__(self):
         out = [f"primary : {self.primary}",
-               f"scoring : {self.scoring}",
+               f"scoring : {list(self.scoring)}",
                f"cv      : {self.cv}"]
         out += [f"  why  - {r}" for r in self.reasons]
         out += [f"  WARN - {w}" for w in self.warnings]
         return "\n".join(out)
         
-
+ 
 class PipelineAssembly:
+    """
+    Saves fitted scikit-learn pipelines ("memories") in one SQLite file and loads them back by recognising the data.
+ 
+    Typical use
+    -----------
+        pa = PipelineAssembly()
+        pa.init_db("memories.db").close()            # sets the path (a relative path is resolved next to this script)
+        pa.register(Ridge, "ridge")                  # once per model class
+        pipe = pa.new_pipeline(Ridge(alpha=3.0)).fit(X, y)
+        pa.save_model(X, y, pipe)
+        model, imputer, scaler = pa.load_model(X, y, like=Ridge)     # (None, None, None) if nothing matches
+        pipe = pa.build_pipeline(model, imputer, scaler)
+ 
+    Constructor parameters (all optional)
+    -------------------------------------
+    hyper_setup : list of str, or None (default)
+        MLPClassifier only. Which MLP settings are saved. None saves every setting. A list saves only those names:
+        for each non-default setting the list leaves out, save_model warns, and on load that setting is taken from
+        `mlp_defaults` (or its built-in fallback), else scikit-learn's default (random_state comes back as 42).
+        `hidden_layer_sizes` and `activation` are always saved, and `warm_start` is always restored as True.
+        It must be a list: any other type raises TypeError, at save_model time (not at construction).
+ 
+    mlp_defaults : dict, or None (default)
+        MLPClassifier only, used when a memory is loaded: the value for any setting the memory did not store (an
+        omitted `hyper_setup` entry, or a memory saved by an older version). A stored value always wins. None uses the
+        built-in {max_iter: 1000, alpha: 1e-3, early_stopping: True, n_iter_no_change: 20}. A dict REPLACES those
+        values instead of adding to them, and {} means "none" (scikit-learn's defaults). Names the installed
+        scikit-learn does not know are ignored. With hyper_setup=None it has no effect on new memories.
+ 
+    linear_hyper : list of str, or None (default)
+        LinearRegression and Ridge only. Same rules as hyper_setup (None = save everything, a list = only those names
+        and a warning for each non-default setting left out; omitted settings load as scikit-learn's defaults).
+        Not used by LogisticRegression, which always saves every setting.
+ 
+    sgd_avg_state : tuple of str, or None (default)
+        SGDClassifier and SGDRegressor trained with average=True/int keep their running average in private
+        scikit-learn attributes. These are the attribute names saved (and set again on load) so that update()
+        continues the average. None means ("_standard_coef", "_standard_intercept", "_average_coef",
+        "_average_intercept"). Change it only if a scikit-learn release renames them: a name the model does not have
+        raises AttributeError at save_model. The block is only written when the model has `_average_coef`, so models
+        without averaging are unaffected.
+ 
+    sgd_hyper : list of str, or None (default)
+        SGDClassifier and SGDRegressor only. Same rules as linear_hyper.
+ 
+    sample_rows : int >= 10, or None; default 5000
+        How many rows of training data each memory keeps for similarity matching (load_model(require_exact=False)): a
+        deterministic subsample, the same rows of X and Y. It only shrinks the stored sample. Exact matching hashes
+        ALL rows, so it is unaffected, and the saved x_shape still shows the full shape. None keeps every row. Below
+        10, similarity matching can never succeed (the score is 0.0). Measured on same-distribution data at the default
+        threshold of 0.9, a stored sample of 10 rows is recognised 97% of the time, 25 rows 98.8%, 100 rows 99.9% and
+        200 rows 99.98%. Fewer rows also means a smaller file (3-column data: 21 KB with 900 rows, 2.8 KB with 100)
+        and less of your data stored.
+ 
+    blob_key : str, bytes, or None (default)
+        Secret that signs pickled model blobs, which only RandomForestClassifier uses (every other model is stored
+        as JSON and needs no key). The signature is checked before anything is unpickled, so a blob that was changed or
+        moved fails with load_model status 'untrusted_blob'. A str is UTF-8 encoded. The key is looked up in this
+        order: blob_key, the environment variable MODEL_MEMORY_KEY, the file "<database file>.key" (created
+        with owner-only permissions the first time a blob is saved if neither of the other two exists; a load never
+        creates it). The key is never stored in the database. Changing it makes older blobs fail verification.
+ 
+    trust_blobs : bool, default False
+        True loads pickled blobs WITHOUT checking a signature, including unsigned ones from older versions. A warning
+        is issued at construction. Use it only for a database nobody else can write to.
+ 
+    Attributes set by load_model
+    ----------------------------
+    last_status : 'loaded', 'no_memory', 'version_mismatch', 'no_exact_match', 'below_threshold', 'restore_failed',
+                  'invalid_data' or 'untrusted_blob'
+    last_error  : the reason for the last three, else None
+    last_match  : dict (name, key, exact, similarity, fingerprint) after a successful load, else None
+    """
     def __init__(self, hyper_setup=None, mlp_defaults=None, linear_hyper=None, sgd_avg_state=None,
-                 sgd_hyper=None, logreg_hyper=None, sample_rows=5000, blob_key=None, trust_blobs=False):
+                 sgd_hyper=None, sample_rows=5000, blob_key=None, trust_blobs=False):
+        # every parameter is documented in the class docstring
         self.hyper_setup = hyper_setup
         self.mlp_defaults = mlp_defaults
         self.linear_hyper = linear_hyper
         self._SGD_AVG_STATE = ("_standard_coef", "_standard_intercept", "_average_coef", "_average_intercept") if sgd_avg_state is None else sgd_avg_state
-        self.logreg_hyper = logreg_hyper
         self.sgd_hyper = sgd_hyper
-        self.fingerprint_key = "fingerprint-v1"
         self.last_match = None
         self.last_status = None      # why the last load_model returned what it did
         self.last_error = None
@@ -197,41 +267,12 @@ class PipelineAssembly:
             warnings.warn("trust_blobs=True: pickled model blobs are loaded without signature verification", stacklevel=2)
         self._REGISTRY = {}
         self.db_path = None
+        self._MLP_FALLBACK = dict(max_iter=1000, alpha=1e-3, early_stopping=True, n_iter_no_change=20)
+ 
         
     def _refit(self, model, X, y, **_): 
         model.fit(X, y) 
-        
-    def _no_load(self, status, error=None):
-        """Every failed load returns (None, None, None); last_status / last_error say which kind of failure it was."""
-        self.last_match, self.last_status, self.last_error = None, status, error
-        return None, None, None
-        
-    # ---- data validation / sample cap
-    def _finite_problem(self, label, arr):
-        arr = np.asarray(arr, dtype=np.float64)
-        if np.isfinite(arr).all():
-            return None
-        return (f"{label} has {int(np.isinf(arr).sum())} inf and {int(np.isnan(arr).sum())} NaN values left after "
-                "median imputation (NaN is imputed, inf never is: clean or drop those values)")
-
-    def _cap_rows(self, x, y):
-        """A memory keeps a bounded, deterministic sample (the SAME rows of x and y), not the whole dataset."""
-        cap = self.sample_rows
-        if cap is None or len(x) <= cap:
-            return x, y
-        idx = np.sort(np.random.RandomState(0).choice(len(x), size=cap, replace=False))
-        return x[idx], y[idx]
-
-    def _cols_of(self, shape):
-        shape = tuple(shape)
-        return 1 if len(shape) <= 1 else int(np.prod(shape[1:]))
-
-    def _stored_cols(self, shape_str):
-        try:
-            return self._cols_of(ast.literal_eval(shape_str))
-        except Exception:
-            return None
-        
+    
     def _builtin_defaults(self, cls):
         """The built-in (dump, restore, update, ...) for the model families this class knows, else None."""
         if issubclass(cls, LogisticRegressionCV):
@@ -261,43 +302,45 @@ class PipelineAssembly:
         return None
  
     def register(self, cls, key, dump=None, restore=None, update=None, needs_preproc=None,
-                 uses_blob=None, task=None, variant=None):
+                 uses_blob=None, task=None, variant=None, update_kind=None, partial_classes=None):
         """Register a model class. Anything left as None is taken from the built-in defaults for that family
-        (uses_blob, task and variant too); a model class we do not know needs dump=, restore= and update=.
-        Functions you pass are always kept, only the missing ones are filled in."""
-        
-        try:
-            if key in self._REGISTRY:
-                raise ValueError(f"key {key!r} is already registered")
-            if any(s.cls is cls for s in self._REGISTRY.values()):
-                raise ValueError(f"{cls.__name__} is already registered")
-     
-            defaults = self._builtin_defaults(cls)
-            funcs = dict(dump=dump, restore=restore, update=update)
-            missing = [n for n, f in funcs.items() if f is None]
-            if missing:
-                if defaults is None:
-                    raise TypeError(f"[>] Unknown model class {cls.__name__}: pass dump=, restore= and update= "
-                                    f"(missing: {missing})")
-                if len(missing) < 3:
-                    warnings.warn(f"register({key!r}): {missing} taken from the built-in defaults for {cls.__name__}; "
-                                  f"your own {[n for n in funcs if n not in missing]} kept", stacklevel=2)
-                for n in missing:
-                    funcs[n] = defaults[n]
-            if defaults is not None:
-                if uses_blob is None:
-                    uses_blob = defaults["uses_blob"]
-                if task is None:
-                    task = defaults["task"]
-                if variant is None and len(missing) == 3:        # the variant belongs to the built-in dump/restore
-                    variant = defaults.get("variant")
-            self._REGISTRY[key] = ModelSpec(key, cls, funcs["dump"], funcs["restore"], funcs["update"],
-                                            True if needs_preproc is None else needs_preproc,
-                                            bool(uses_blob), task or "classification", variant)
-        except Exception as e:
-            print(f'[>] an error occured during registry: {e}')
-            
-
+        (uses_blob, task, variant, update_kind too); a model class we do not know needs dump=, restore= and update=.
+        Functions you pass are always kept, only the missing ones are filled in.
+        update_kind: "refit" | "continue" | "inherit" (see ModelSpec); leave None for a custom update rule."""
+        if key in self._REGISTRY:
+            raise ValueError(f"key {key!r} is already registered")
+        if any(s.cls is cls for s in self._REGISTRY.values()):
+            raise ValueError(f"{cls.__name__} is already registered")
+ 
+        defaults = self._builtin_defaults(cls)
+        funcs = dict(dump=dump, restore=restore, update=update)
+        missing = [n for n, f in funcs.items() if f is None]
+        if missing:
+            if defaults is None:
+                raise TypeError(f"[>] Unknown model class {cls.__name__}: pass dump=, restore= and update= "
+                                f"(missing: {missing})")
+            if len(missing) < 3:
+                warnings.warn(f"register({key!r}): {missing} taken from the built-in defaults for {cls.__name__}; "
+                              f"your own {[n for n in funcs if n not in missing]} kept", stacklevel=2)
+            for n in missing:
+                funcs[n] = defaults[n]
+        if defaults is not None:
+            if uses_blob is None:
+                uses_blob = defaults["uses_blob"]
+            if task is None:
+                task = defaults["task"]
+            if variant is None and len(missing) == 3:        # the variant belongs to the built-in dump/restore
+                variant = defaults.get("variant")
+            if "update" in missing:                          # the kind describes the built-in update rule
+                if update_kind is None:
+                    update_kind = defaults["update_kind"]
+                if partial_classes is None:
+                    partial_classes = defaults.get("partial_classes", False)
+        self._REGISTRY[key] = ModelSpec(key, cls, funcs["dump"], funcs["restore"], funcs["update"],
+                                        True if needs_preproc is None else needs_preproc,
+                                        bool(uses_blob), task or "classification", variant,
+                                        update_kind, bool(partial_classes))
+ 
     # ---- categorical columns: a ColumnTransformer = numeric branch + OneHotEncoder branch ----
     # The ONLY shape that can be stored (branches are found by CLASS; their names are kept
     def _cats_to_json(self, arr):
@@ -309,6 +352,9 @@ class PipelineAssembly:
         check_is_fitted(ct)
         if ct.remainder != "drop":
             raise ValueError("only ColumnTransformer(remainder='drop') can be stored: list every column you want to use")
+        if ct.transformer_weights:
+            raise ValueError("ColumnTransformer(transformer_weights=...) cannot be stored: the weights would be lost and the "
+                             "restored pipeline would predict differently. Scale the columns before the pipeline instead.")
         parts, seen = [], set()
         for name, t, cols in ct.transformers_:
             if isinstance(t, str):
@@ -415,43 +461,7 @@ class PipelineAssembly:
             obj = obj.steps[-1][1]
         return obj
         
-     # ------------------------------------------------------- per-model: dump/restore
-    # ---- hyper-parameters <-> JSON. numpy scalars/arrays, tuples and dicts (class_weight) are converted instead of
-    # silently dropped; a dict travels as {"__dict__": [[key, value], ...]} because JSON would turn int keys into text.
-    def _enc_param(self, v):
-        """-> (ok, json_value)"""
-        if isinstance(v, np.generic):
-            v = v.item()
-        if v is None or isinstance(v, (str, bool, int, float)):
-            return True, v
-        if isinstance(v, np.ndarray):
-            v = v.tolist()
-        if isinstance(v, (list, tuple)):
-            out = []
-            for item in v:
-                ok, e = self._enc_param(item)
-                if not ok:
-                    return False, None
-                out.append(e)
-            return True, out
-        if isinstance(v, dict):
-            pairs = []
-            for k, val in v.items():
-                ok_k, ek = self._enc_param(k)
-                ok_v, ev = self._enc_param(val)
-                if not (ok_k and ok_v) or isinstance(ek, list):
-                    return False, None
-                pairs.append([ek, ev])
-            return True, {"__dict__": pairs}
-        return False, None
-
-    def _differs(self, a, b):
-        try:
-            return bool(np.any(a != b))
-        except Exception:
-            return True
-            
-
+        
     def _storage_key(self, obj, spec):
         if spec.variant is None:
             return spec.key
@@ -556,7 +566,42 @@ class PipelineAssembly:
      
      
     # ------------------------------------------------------- per-model: dump/restore
-    def _json_safe(self, params, keys, skip=(), defaults=None):
+    # ---- hyper-parameters <-> JSON. numpy scalars/arrays, tuples and dicts (class_weight) are converted instead of
+    # silently dropped; a dict travels as {"__dict__": [[key, value], ...]} because JSON would turn int keys into text.
+    def _enc_param(self, v):
+        """-> (ok, json_value)"""
+        if isinstance(v, np.generic):
+            v = v.item()
+        if v is None or isinstance(v, (str, bool, int, float)):
+            return True, v
+        if isinstance(v, np.ndarray):
+            v = v.tolist()
+        if isinstance(v, (list, tuple)):
+            out = []
+            for item in v:
+                ok, e = self._enc_param(item)
+                if not ok:
+                    return False, None
+                out.append(e)
+            return True, out
+        if isinstance(v, dict):
+            pairs = []
+            for k, val in v.items():
+                ok_k, ek = self._enc_param(k)
+                ok_v, ev = self._enc_param(val)
+                if not (ok_k and ok_v) or isinstance(ek, list):
+                    return False, None
+                pairs.append([ek, ev])
+            return True, {"__dict__": pairs}
+        return False, None
+ 
+    def _differs(self, a, b):
+        try:
+            return bool(np.any(a != b))
+        except Exception:
+            return True
+ 
+    def _json_safe(self, params, keys=None, skip=(), defaults=None):
         """params -> JSON-safe dict. keys=None stores everything storable; a list stores only those names, but
         warns when that list leaves out a setting that differs from the class default (it would silently change
         on restore). Anything that cannot be stored (e.g. a RandomState instance) also warns."""
@@ -577,15 +622,29 @@ class PipelineAssembly:
                 warnings.warn(f"hyper-parameter {k}={v!r} cannot be stored; the restored model will use its default",
                               stacklevel=3)
         return out
-        
-     
+ 
+    def _json_restore(self, hyper):
+        out = {}
+        for k, v in (hyper or {}).items():
+            if isinstance(v, dict) and "__dict__" in v:
+                v = {a: b for a, b in v["__dict__"]}
+            out[k] = v
+        return out
+ 
+    def _default_params(self, m):
+        try:
+            return type(m)().get_params()
+        except Exception:
+            return None
+ 
+    def _mlp_fallback(self):
+        """What _mlp_restore fills in for a setting the memory did not store: mlp_defaults if given (it REPLACES the
+        built-in values, it is not merged with them), else the built-in ones."""
+        return dict(self._MLP_FALLBACK) if self.mlp_defaults is None else dict(self.mlp_defaults)
+ 
     def _mlp_dump(self, m):
-        hyper_setup = self.hyper_setup
-        if hyper_setup is None:
-            hyper_setup = ["alpha", "learning_rate_init", "max_iter", "early_stopping",
-                  "n_iter_no_change", "random_state"]
-                  
-        if not isinstance(hyper_setup, list):
+        hyper_setup = self.hyper_setup            # None = store every setting
+        if hyper_setup is not None and not isinstance(hyper_setup, list):
             raise TypeError(f'[>] hyper_setup must be a list type, not {type(hyper_setup)}')
         return {
             "coefs": [c.tolist() for c in m.coefs_],
@@ -594,10 +653,14 @@ class PipelineAssembly:
             "n_features": int(m.n_features_in_),
             "hidden_layer_sizes": np.atleast_1d(m.hidden_layer_sizes).astype(int).tolist(),
             "activation": m.activation,
+            # progress counters: t_ drives the 'invscaling' learning-rate schedule of the sgd solver
             "t": float(m.t_), "n_iter": int(m.n_iter_), "loss": float(m.loss_),
-            "hyper": self._json_safe(m.get_params(), hyper_setup),
+            # warn against the value a restore will REALLY use for an omitted setting: mlp_defaults / the built-in
+            # fallback where they name it, scikit-learn's default otherwise
+            "hyper": self._json_safe(m.get_params(), hyper_setup, skip=("hidden_layer_sizes", "warm_start"),
+                                     defaults={**(self._default_params(m) or {}), **self._mlp_fallback()}),
         }, None
-        
+ 
     def _mlp_reset_stopping_state(self, m):
         """warm_start keeps the stopping bookkeeping of the PREVIOUS fit: the best validation score / best loss and
         the best weights it was reached with. A new fit is then judged against the old data's best, never beats it,
@@ -617,42 +680,19 @@ class PipelineAssembly:
             m.best_loss_ = np.inf
         m._best_coefs = [c.copy() for c in m.coefs_]
         m._best_intercepts = [b.copy() for b in m.intercepts_]
-
+ 
     def _mlp_update(self, model, X, y, **_):
         """Continue training from the current weights on (X, y). The stopping state of the earlier fit is cleared
         first, and warm_start is forced on (without it fit() would throw the weights away and start from random)."""
         self._mlp_reset_stopping_state(model)
         model.set_params(warm_start=True)
         model.fit(X, y)
-        
-    def _mlp_reset_stopping_state(self, m):
-        """warm_start keeps the stopping bookkeeping of the PREVIOUS fit: the best validation score / best loss and
-        the best weights it was reached with. A new fit is then judged against the old data's best, never beats it,
-        and at the end scikit-learn puts the OLD best weights back (early_stopping) or stops after n_iter_no_change
-        epochs (no early stopping), so the update is undone or cut short. This redoes what _initialize does."""
-        if m.solver not in ("sgd", "adam"):
-            return
-        m.loss_curve_ = []
-        m._no_improvement_count = 0
-        if m.early_stopping:
-            m.validation_scores_ = []
-            m.best_validation_score_ = -np.inf
-            m.best_loss_ = None
-        else:
-            m.validation_scores_ = None
-            m.best_validation_score_ = None
-            m.best_loss_ = np.inf
-        m._best_coefs = [c.copy() for c in m.coefs_]
-        m._best_intercepts = [b.copy() for b in m.intercepts_]
-     
+ 
     def _mlp_restore(self, p, blob, cls=MLPClassifier):
-        mlp_defaults = self.mlp_defaults
-        if mlp_defaults is None:
-            mlp_defaults = dict(max_iter=1000, alpha=1e-3, early_stopping=True, n_iter_no_change=20)
-            print(f'[>] MLP Default setup used: {mlp_defaults}')
-            
-     
-        model = MLPClassifier(hidden_layer_sizes=tuple(p["hidden_layer_sizes"]),
+        # only fills settings an OLDER memory did not store (new memories store every setting), so no message
+        mlp_defaults = self._mlp_fallback()
+ 
+        model = cls(hidden_layer_sizes=tuple(p["hidden_layer_sizes"]),
                               activation=p["activation"], max_iter=1, random_state=42)
         classes = np.array(p["classes"])
         with warnings.catch_warnings():
@@ -662,25 +702,23 @@ class PipelineAssembly:
         model.coefs_ = [np.array(c) for c in p["coefs"]]
         model.intercepts_ = [np.array(b) for b in p["intercepts"]]
      
-        hyper = {**mlp_defaults, **p.get("hyper", {})}
+        valid = cls().get_params()                       # a memory from another sklearn may hold unknown names
+        # max_iter=1 above is only for the dummy fit: a setting nobody stored must come back as scikit-learn's default
+        hyper = {"max_iter": valid["max_iter"], **mlp_defaults, **self._json_restore(p.get("hyper", {}))}
+        hyper = {k: v for k, v in hyper.items() if k in valid and k not in ("warm_start", "hidden_layer_sizes")}
         model.set_params(**hyper, warm_start=True)
-     
-        # the dummy fit initialised the early-stopping bookkeeping for its own settings,
-        # so redo it for the real ones 
+        # random_state falls back to 42 only when the saved one could not be stored (a RandomState instance;
+        # _json_safe warned about that when the memory was saved)
+ 
+        # the dummy fit's counters belong to throw-away data: put the saved ones back (older memories lack them)
         if "t" in p:
             model.t_, model.n_iter_, model.loss_ = float(p["t"]), int(p["n_iter"]), float(p["loss"])
-        # ...and its early-stopping bookkeeping was initialised for ITS settings.
+        # ...and its early-stopping bookkeeping was initialised for ITS settings, so redo it for the real ones
         self._mlp_reset_stopping_state(model)
         return model
-        
-        
+ 
     def _sgd_dump(self, m):
-        sgd_hyper = self.sgd_hyper
-        if sgd_hyper is None:
-            sgd_hyper = ["loss", "penalty", "alpha", "l1_ratio", "fit_intercept", "max_iter", "tol",
-                         "shuffle", "epsilon", "n_jobs", "random_state", "learning_rate", "eta0",
-                         "power_t", "early_stopping", "validation_fraction", "n_iter_no_change",
-                         "class_weight", "average", "warm_start"]
+        sgd_hyper = self.sgd_hyper                  # None = store every setting
         params = {
             "kind": type(m).__name__,
             "coef": np.asarray(m.coef_).tolist(),
@@ -689,7 +727,7 @@ class PipelineAssembly:
             "n_features": int(m.n_features_in_),
             "t": float(m.t_),
             "n_iter": int(np.max(m.n_iter_)),
-            "hyper": self._json_safe(m.get_params(), sgd_hyper),   # a dict class_weight is skipped here
+            "hyper": self._json_safe(m.get_params(), sgd_hyper, defaults=self._default_params(m)),
         }
         if isinstance(getattr(m, "class_weight", None), dict):   # e.g. frozen from "balanced" by _sgd_update;
             params["class_weight_by_class"] = [float(m.class_weight[c]) for c in m.classes_]   # JSON would turn int keys into text
@@ -699,7 +737,7 @@ class PipelineAssembly:
         
     def _sgd_restore(self, p, blob, cls=SGDClassifier):
         valid = cls().get_params()
-        hyper = {k: v for k, v in p["hyper"].items() if k in valid}
+        hyper = {k: v for k, v in self._json_restore(p["hyper"]).items() if k in valid}
         classes = np.array(p["classes"]) if p.get("classes") is not None else None
         if p.get("class_weight_by_class") is not None:
             hyper["class_weight"] = dict(zip(classes.tolist(), p["class_weight_by_class"]))
@@ -728,68 +766,70 @@ class PipelineAssembly:
             setattr(model, name, np.array(value, dtype=float))
         return model
         
+    def _balanced_weights(self, classes, y):
+        """class_weight='balanced' computed from THIS batch. A class the batch lacks gets weight 1.0 (it has no rows to
+        weigh); compute_class_weight itself raises if a listed class is absent from y."""
+        y = np.asarray(y).ravel()
+        classes = classes.tolist()
+        present = [c for c in classes if np.any(y == c)]
+        weights = {c: 1.0 for c in classes}
+        weights.update(zip(present, compute_class_weight("balanced", classes=np.array(present), y=y).tolist()))
+        return weights
+ 
+    def _check_update_classes(self, model, y, partial):
+        """A classifier's label set is fixed when it is fitted. Refuse a batch that would silently break it."""
+        classes = getattr(model, "classes_", None)
+        if classes is None:
+            return
+        seen = set(np.unique(np.asarray(y)).tolist())
+        known = set(np.asarray(classes).tolist())
+        if seen - known:
+            raise ValueError(f"the new data has labels the model has never seen: {sorted(seen - known)} "
+                             f"(it knows {sorted(known)}). Refit from scratch with new_pipeline() instead.")
+        if (known - seen) and not partial:
+            raise ValueError(f"the new data has no samples of {sorted(known - seen)}, which {type(model).__name__} "
+                             "knows. Updating on a batch that lacks a class would break it; include every class "
+                             "(replay=(X_old, y_old) adds the old rows).")
+ 
+    def _concat_replay(self, replay, X, y):
+        Xr, yr = replay
+        if hasattr(X, "iloc"):
+            if not hasattr(Xr, "iloc") or list(Xr.columns) != list(X.columns):
+                raise ValueError("replay X must be a DataFrame with the same columns as the new X")
+            Xa = pd.concat([Xr, X], ignore_index=True)
+        else:
+            Xa = np.vstack([np.asarray(Xr), np.asarray(X)])
+        return Xa, np.concatenate([np.asarray(yr), np.asarray(y)])
+ 
     def _sgd_update(self, model, X, y, epochs=1, **kw):
         """TRUE incremental learning: partial_fit makes `epochs` pass(es) over (X, y) starting from
         the loaded weights and keeps the learning-rate schedule going (t_). New data may only
-        contain classes the model already knows."""
+        contain classes the model already knows (it may lack some of them)."""
         is_clf = hasattr(model, "classes_")
-        if isinstance(getattr(model, "class_weight", None), str):
-            w = compute_class_weight("balanced", classes=model.classes_, y=np.asarray(y))
-            model.set_params(class_weight=dict(zip(model.classes_.tolist(), w.tolist())))
+        if is_clf:
+            self._check_update_classes(model, y, partial=True)
+        if getattr(model, "class_weight", None) == "balanced":      # partial_fit does not accept the string
+            model.set_params(class_weight=self._balanced_weights(model.classes_, y))
         for _ in range(epochs):
             if is_clf:
                 model.partial_fit(X, y, classes=model.classes_)
             else:
                 model.partial_fit(X, y)
-     
-    # ---------------------------------------------------------------- save / load
-    def _name_digest(self, fingerprint, X):
-        """What identifies a memory: the fingerprint of the raw data (values AND where the NaN are) plus the column
-        NAMES, which the fingerprint leaves out. Hashing the median-imputed arrays instead would give a dataset with a
-        NaN and the same dataset with that NaN already filled by the median one name, so the second save replaced the
-        first."""
-        h = hashlib.sha256(fingerprint.encode())
-        if hasattr(X, "columns"):
-            h.update(json.dumps([str(c) for c in X.columns]).encode("utf-8"))
-        return h.hexdigest()
  
-    def _auto_name(self, conn, key, digest):
-        """<model key>_<digest prefix>; the prefix grows if that name is taken by a different dataset, so a save can
-        only ever replace the memory of the SAME data."""
-        base = key.replace(':', '_').replace('/', '_')
-        for n in (12, 16, 24, 32, 64):
-            cand = f"{base}_{digest[:n]}"
-            row = conn.execute("SELECT params FROM model_memory WHERE memory_name = ?", (cand,)).fetchone()
-            if row is None:
-                return cand
-            try:
-                if json.loads(row[0]).get("name_digest") == digest:
-                    return cand                                   # the same data: replace it
-            except Exception:
-                pass
-        raise RuntimeError("could not find a free memory name")
-    
-     
-    def _logreg_dump(self, m):
-        logreg_hyper = self.logreg_hyper
-        if logreg_hyper is None:
-            logreg_hyper = ["C", "l1_ratio", "solver", "class_weight", "max_iter", "tol",
-                     "fit_intercept", "random_state"]
-            
+    def _logreg_dump(self, m, logreg_hyper=None):
         return {
             "kind": "logreg",
             "coef": m.coef_.tolist(),
             "intercept": m.intercept_.tolist(),
             "classes": m.classes_.tolist(),
             "n_features": int(m.n_features_in_),
-            "hyper": self._json_safe(m.get_params(), logreg_hyper),
+            "hyper": self._json_safe(m.get_params(), logreg_hyper, defaults=self._default_params(m)),
         }, None
-     
-     
+ 
+ 
     def _logreg_restore(self, p, blob, cls=LogisticRegression):
-        return self.logreg_from_dict(p)
-     
-    
+        return self.logreg_from_dict(p, cls=cls)
+ 
     def _blob_dump(self, m):
         blob = self._joblib_dumps(m)
         params = {
@@ -844,11 +884,17 @@ class PipelineAssembly:
     
     
     def init_db(self, db_path):
+        """Open (and create/upgrade) the database. Returns an OPEN connection: the caller closes it. The class's own
+        save/load/list close theirs."""
         conn = sqlite3.connect(self.get_database_path(db_path), timeout=10)
         try:
-            conn.execute(_SCHEMA_)          # table always exists
-            
+            conn.execute(_SCHEMA)          # table always exists
             have = {r[1] for r in conn.execute("PRAGMA table_info(model_memory)")}
+            if "params" not in have:             # cannot be added later (NOT NULL), so say so now, not at the first SELECT
+                raise RuntimeError(
+                    f"the 'model_memory' table in {self.get_database_path(db_path)!r} has no 'params' column (it has: "
+                    f"{sorted(have)}). That file was made by a different or older layout, and CREATE TABLE IF NOT EXISTS "
+                    "leaves an existing table alone. Point init_db at a new file, or move/delete this one.")
             for col, ddl in _ADDED_COLUMNS.items():          # a database made by an older version
                 if col not in have:
                     conn.execute(f"ALTER TABLE model_memory ADD COLUMN {col} {ddl}")
@@ -859,10 +905,9 @@ class PipelineAssembly:
         except Exception:
             conn.close()
             raise
-            
         self.db_path = db_path
         return conn
-        
+ 
     def _joblib_dumps(self, obj, compress=3):
         try:
             buf = io.BytesIO()
@@ -876,74 +921,88 @@ class PipelineAssembly:
     def _shape_str(self, a):
         return str(tuple(int(s) for s in a.shape))
         
-        
     def _factorize(self, values):
+        """Text/category -> ordinal codes (sorted, so identical data gives identical codes; NaN -> -1)."""
         try:
             return pd.factorize(values, sort=True)[0].astype(np.float64)
         except TypeError as e:
             raise ValueError(f"[!] a column mixes types that cannot be ordered ({e}); cast it to str first")
-            
+ 
     def _to_array(self, a):
-        if hasattr(a, 'detach'):                       # torch tensor
+        """Anything array-like -> a numeric ndarray. Text columns / string labels become ordinal codes, ONLY so
+        CKA and the saved sample can compare data; the model itself never sees these codes."""
+        if hasattr(a, "detach"):                       # torch tensor
             a = a.detach().cpu().numpy()
-            
-        if hasattr(a, "select_dtypes_"):
+        if hasattr(a, "select_dtypes"):                # DataFrame
             a = a.copy()
             for c in list(a.select_dtypes(exclude="number").columns):
                 a[c] = self._factorize(a[c])
-            
-            a = a.to_numpy(dtype=np.float, na_value=np.nan) 
-            
+            a = a.to_numpy(dtype=np.float64, na_value=np.nan)
         elif isinstance(a, pd.Series):
-            a = (a.to_numpy(dtype=np.float64, na_value=np.nan) if pd.api.types.is_numeric_dtype(a) else self._factorize(a))
+            a = (a.to_numpy(dtype=np.float64, na_value=np.nan) if pd.api.types.is_numeric_dtype(a)
+                 else self._factorize(a))
         a = np.asarray(a)
         if a.dtype.kind in "OUS":
             if a.dtype.kind == "O":
                 try:
-                    return a.astype(np.float64)
+                    return a.astype(np.float64)        # an object array that really holds numbers
                 except (TypeError, ValueError):
                     pass
-                    
             if a.ndim == 1:
-                a = self.factorize(a)
+                a = self._factorize(a)
             elif a.ndim == 2:
                 a = np.column_stack([self._factorize(a[:, j]) for j in range(a.shape[1])])
             else:
                 raise ValueError("[!] text arrays with more than 2 dimensions are not supported")
         return a
-    
+ 
+    def _check_preproc(self, imputer, scaler):
+        """The only imputer/scaler this memory can rebuild. Applies to a pipeline AND to explicit imputer=/scaler=."""
+        if imputer is not None:
+            if not isinstance(imputer, SimpleImputer):
+                raise TypeError(f"imputer must be a SimpleImputer, not {type(imputer).__name__}")
+            if imputer.strategy != "median" or imputer.add_indicator:
+                raise ValueError("only SimpleImputer(strategy='median') without add_indicator can be stored")
+            if not pd.isna(imputer.missing_values):
+                raise ValueError("only SimpleImputer(missing_values=np.nan) can be stored")
+        if scaler is not None:
+            if not isinstance(scaler, StandardScaler):
+                raise TypeError(f"scaler must be a StandardScaler, not {type(scaler).__name__}")
+            if not (scaler.with_mean and scaler.with_std):
+                raise ValueError("only a default StandardScaler can be stored")
+ 
     def _preproc_to_dict(self, imputer, scaler):
         return {
             "imputer_statistics": imputer.statistics_.tolist(),
             "scaler_mean": scaler.mean_.tolist(),
             "scaler_scale": scaler.scale_.tolist(),
             "scaler_var": scaler.var_.tolist(),
-            "scaler_n_samples": int(scaler.n_samples_seen_),
+            "scaler_n_samples": np.asarray(scaler.n_samples_seen_).tolist(),   # an int, or one per column
             "feature_names": list(imputer.feature_names_in_)
                              if hasattr(imputer, "feature_names_in_") else None,
         }
-    
+ 
     def _preproc_from_dict(self, p):
         n = len(p["imputer_statistics"])
         dummy = np.vstack([np.zeros(n), np.ones(n)])
-     
+ 
         # dummy fit builds the internal state, then we overwrite with the real values
         dummy_df = pd.DataFrame(dummy, columns=p["feature_names"]) if p["feature_names"] else dummy
         imputer = SimpleImputer(strategy="median").fit(dummy_df)
         imputer.statistics_ = np.array(p["imputer_statistics"])
-    
+ 
         scaler = StandardScaler().fit(dummy)
         scaler.mean_ = np.array(p["scaler_mean"])
         scaler.scale_ = np.array(p["scaler_scale"])
         scaler.var_ = np.array(p["scaler_var"])
-        scaler.n_samples_seen_ = p["scaler_n_samples"]
+        n_seen = p["scaler_n_samples"]
+        scaler.n_samples_seen_ = np.array(n_seen) if isinstance(n_seen, list) else int(n_seen)
         return imputer, scaler
-        
-    def logreg_from_dict(self, p, warm_start=True):
-        hyper = dict(p["hyper"])
-        if "l1_ratio" not in LogisticRegression().get_params():   # memory saved by a newer sklearn
-            hyper.pop("l1_ratio", None)
-        model = LogisticRegression(**hyper)
+ 
+    def logreg_from_dict(self, p, warm_start=True, cls=LogisticRegression):
+        valid = cls().get_params()                      # a memory from another sklearn may hold unknown names
+        hyper = {k: v for k, v in self._json_restore(p["hyper"]).items() if k in valid}
+        model = cls(**hyper)
      
         # Dummy fit so sklearn creates its own bookkeeping (classes_, n_features_in_, ...),
         # then overwrite the learned values. No early-stopping trap here, unlike the MLP.
@@ -959,17 +1018,231 @@ class PipelineAssembly:
         # warm_start=True: a later fit() starts from these weights instead of from zero
         model.set_params(warm_start=warm_start)
         return model
+     
+    
+    def linear_cka(self, X, Y, eps=1e-12):
+        """Linear CKA between two representations of the SAME rows (row i of X and of Y are the same example,
+        e.g. two layers' activations). It is NOT a measure of how alike two different datasets are: use
+        data_similarity for that."""
+        X = self._to_array(X).astype(np.float64)
+        Y = self._to_array(Y).astype(np.float64)
+        if X.ndim == 0 or Y.ndim == 0:
+            raise ValueError("inputs must have at least 1 dimension")
+        X = X.reshape(X.shape[0], -1)
+        Y = Y.reshape(Y.shape[0], -1)
+    
+        if X.shape[0] != Y.shape[0]:
+            raise ValueError("X and Y must have the same number of samples.")
+        n = X.shape[0]
+        if n < 2:
+            raise ValueError("CKA requires at least 2 samples.")
+        if not (np.isfinite(X).all() and np.isfinite(Y).all()):
+            # no array dumps here: the message below names the problem
+ 
+            raise ValueError(f"X and Y must not contain NaN or inf (found {int(np.isnan(X).sum() + np.isnan(Y).sum())} NaN and {int(np.isinf(X).sum() + np.isinf(Y).sum())} inf).")
+    
+        X -= X.mean(axis=0, keepdims=True)
+        Y -= Y.mean(axis=0, keepdims=True)
+    
+        # normalise first so the zero-variance check is scale-independent
+        nx, ny = np.linalg.norm(X), np.linalg.norm(Y)
+        if nx < eps or ny < eps:
+            return 0.0
+        X /= nx
+        Y /= ny
+    
+        if max(X.shape[1], Y.shape[1]) > n:            # Gram form: n x n
+            K, L = X @ X.T, Y @ Y.T
+            hsic = np.sum(K * L)
+            denom = np.linalg.norm(K, 'fro') * np.linalg.norm(L, 'fro')
+        else:                                           # feature form: d x d
+            hsic = np.linalg.norm(X.T @ Y, 'fro') ** 2
+            denom = np.linalg.norm(X.T @ X, 'fro') * np.linalg.norm(Y.T @ Y, 'fro')
+    
+        if denom < eps:
+            return 0.0
+        return float(min(max(hsic / denom, 0.0), 1.0))
+    
+    def _impute_median(self, a):
+        """Return a float copy with NaNs replaced by column medians (shape unchanged)."""
+        a = self._to_array(a).astype(np.float64, order="C")   # copy
+        if np.isnan(a).any():
+            flat = a.reshape(a.shape[0], -1)             # view into `a`
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)       # "All-NaN slice": handled on the next line
+                med = np.nanmedian(flat, axis=0)
+            med = np.where(np.isnan(med), 0.0, med)      # all-NaN column fallback
+            rows, cols = np.where(np.isnan(flat))
+            flat[rows, cols] = med[cols]
+        return a
+    
+    def save_model(self, conn=None, X=None, Y=None, model=None, imputer=None, scaler=None, name=None):
+        samples_none = X is None or Y is None
+        models_none = model is None
+        if samples_none:
+            raise TypeError('[>] Some samples are None, cannot proceed to save models')
+            
+        if models_none:
+            raise TypeError('[>] Imputer or scaler might be None, cannot proceed to save models')
+			
+        if self.db_path is None:
+            raise TypeError('[>] Path to database is missing, consider call PipelineAssembly.init_db(db_path)')
+        if isinstance(model, str):
+            raise TypeError("save_model's signature changed: "
+                            "save_model(X, Y, model_or_pipeline, imputer=None, scaler=None, name=None). "
+                            "The type now comes from the model object, not from a string.")
+ 
+        model, p_imp, p_sc = self._split_pipeline(model)
+        imputer = imputer if imputer is not None else p_imp
+        scaler = scaler if scaler is not None else p_sc
+ 
+        spec = self.spec_for(model)
+        check_is_fitted(model)
+        key = self._storage_key(model, spec)
+        fingerprint = self._fingerprint(X, Y)
+ 
+        is_ct = isinstance(imputer, ColumnTransformer)
+        if spec.needs_preproc and not is_ct and (imputer is None or scaler is None):
+            raise ValueError(f"[>] {spec.key} memories store the imputer and scaler: pass a fitted "
+                             "Pipeline (or imputer= and scaler=)")
+        if is_ct and scaler is not None:
+            raise ValueError("a ColumnTransformer replaces the imputer and scaler: pass only the ColumnTransformer")
+        if not spec.needs_preproc and (imputer is not None or scaler is not None):
+            raise ValueError(f"[>] {spec.key} memories do not store preprocessing, but this pipeline "
+                             "has an imputer/scaler/ColumnTransformer. Predictions after loading would be wrong.")
+        if not is_ct:
+            self._check_preproc(imputer, scaler)         # also covers explicit imputer=/scaler= arguments
+            for part in (imputer, scaler):
+                if part is not None:
+                    check_is_fitted(part)
+ 
+        params, blob = spec.dump(model)
+        if spec.needs_preproc:
+            params.update(self._ct_to_params(imputer) if is_ct else self._preproc_to_dict(imputer, scaler))
+ 
+        x_c, y_c = self._impute_median(self._to_array(X)), self._impute_median(self._to_array(Y))
+        for label, arr in (("X", x_c), ("Y", y_c)):
+            problem = self._finite_problem(label, arr)
+            if problem:
+                raise ValueError(f"cannot save a memory: {problem}")
+        x_s, y_s = self._cap_rows(x_c, y_c)             # the sample kept for matching; the fingerprint covers all rows
+        buf = io.BytesIO()
+        np.savez_compressed(buf, x=x_s, y=y_s)
+ 
+        digest = self._name_digest(fingerprint, X)
+        params["name_digest"] = digest
+        if conn is None:
+	        with closing(self.init_db(self.db_path)) as conn:
+	            # same data (and column names) -> same name -> the new row REPLACES the old one;
+	            # any other data -> a different name -> a new row for the similarity search to rank
+	            name = name or self._auto_name(conn, key, digest)
+	            if blob is not None:
+	                params["blob_hmac"] = self._sign_blob(self._blob_secret(create=True), name, key, blob)
+	            with conn:
+	 
+	                conn.execute(
+	                    "INSERT OR REPLACE INTO model_memory "
+	                    "(memory_name, model_sample, model_type, x_shape, y_shape, params, "
+	                    "sklearn_version, data_fingerprint, model_blob, created_at) "
+	                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)",
+	                    (name, sqlite3.Binary(buf.getvalue()), key, self._shape_str(x_c), self._shape_str(y_c),
+	                     json.dumps(params), sklearn.__version__, fingerprint,
+	                     sqlite3.Binary(blob) if blob is not None else None),
+	                )
+        else:
+            name = name or self._auto_name(conn, key, digest)
+            if blob is not None:
+                params["blob_hmac"] = self._sign_blob(self._blob_secret(create=True), name, key, blob)
+            with conn:
+ 
+                conn.execute(
+                    "INSERT OR REPLACE INTO model_memory "
+                    "(memory_name, model_sample, model_type, x_shape, y_shape, params, "
+                    "sklearn_version, data_fingerprint, model_blob, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)",
+                    (name, sqlite3.Binary(buf.getvalue()), key, self._shape_str(x_c), self._shape_str(y_c),
+                     json.dumps(params), sklearn.__version__, fingerprint,
+                     sqlite3.Binary(blob) if blob is not None else None),
+                )
+			
+        print(f"[>] saved memory {name!r}")
+        return name
+ 
+    def _fingerprint(self, X, Y):
+        """Full-length sha256 of the RAW data: every value, the shapes, and WHERE the NaN are.
+        Numbers are hashed by value (int or float makes no difference); text by its actual strings, so
+        renaming a level changes it (the ordinal codes CKA works on would not notice a rename that keeps
+        the alphabetical order). Column NAMES are not part of it; a ColumnTransformer memory checks those
+        separately. This is the exact-identity test; CKA only says how SIMILAR two datasets are."""
+        h = hashlib.sha256(b"fingerprint-v1")
+        for data in (X, Y):
+            if hasattr(data, "select_dtypes"):                       # a DataFrame, column by column
+                columns = [data[c] for c in data.columns]
+            else:
+                if isinstance(data, pd.Series):
+                    columns = [data]
+                else:
+                    arr = data.detach().cpu().numpy() if hasattr(data, "detach") else np.asarray(data)
+                    columns = [arr] if arr.ndim <= 1 else [arr[:, j] for j in range(arr.shape[1])]
+            h.update(f"|{len(columns)} columns|".encode())
+            for col in columns:
+                col = pd.Series(col)
+                if pd.api.types.is_numeric_dtype(col) and not pd.api.types.is_bool_dtype(col):
+                    a = col.to_numpy(dtype=np.float64, na_value=np.nan)
+                    nan = np.isnan(a)
+                    h.update(b"n"); h.update(nan.tobytes())
+                    h.update(np.ascontiguousarray(np.where(nan, 0.0, a) + 0.0).tobytes())     # + 0.0: -0.0 becomes 0.0
+                else:                                                # text, category, bool: the actual strings
+                    h.update(b"t")
+                    for v in col.tolist():                           # every value length-prefixed: no separator
+                        if pd.isna(v):                               # to forge, and NaN can never equal a string
+                            h.update(b"N")
+                        else:
+                            s = str(v).encode("utf-8", "surrogatepass")
+                            h.update(b"S" + len(s).to_bytes(8, "little") + s)
+                h.update(f"|{len(col)}|".encode())
+        return h.hexdigest()
         
-     # ---- data similarity: which memory was learned on data that looks like this data?
+    # ---- data validation / sample cap
+    def _finite_problem(self, label, arr):
+        arr = np.asarray(arr, dtype=np.float64)
+        if np.isfinite(arr).all():
+            return None
+        return (f"{label} has {int(np.isinf(arr).sum())} inf and {int(np.isnan(arr).sum())} NaN values left after "
+                "median imputation (NaN is imputed, inf never is: clean or drop those values)")
+ 
+    def _cap_rows(self, x, y):
+        """A memory keeps a bounded, deterministic sample (the SAME rows of x and y), not the whole dataset."""
+        cap = self.sample_rows
+        if cap is None or len(x) <= cap:
+            return x, y
+        idx = np.sort(np.random.RandomState(0).choice(len(x), size=cap, replace=False))
+        return x[idx], y[idx]
+ 
+    def _cols_of(self, shape):
+        shape = tuple(shape)
+        return 1 if len(shape) <= 1 else int(np.prod(shape[1:]))
+ 
+    def _stored_cols(self, shape_str):
+        try:
+            return self._cols_of(ast.literal_eval(shape_str))
+        except Exception:
+            return None
+ 
+    # ---- data similarity: which memory was learned on data that looks like this data?
     def _joint(self, x, y):
         x = np.asarray(self._to_array(x), dtype=np.float64)
         y = np.asarray(self._to_array(y), dtype=np.float64)
         if len(x) != len(y):
             raise ValueError(f"x has {len(x)} rows but y has {len(y)}")
         return np.hstack([x.reshape(len(x), -1), y.reshape(len(y), -1)])
-
+ 
     def data_similarity(self, x_a, y_a, x_b, y_b, max_rows=5000, noise_k=2.5, tau=0.25, eps=1e-12):
-        """Each column of [x | y] is compared with the Wasserstein distance divided by the pooled standard deviation
+        """0..1: how alike two datasets are. Unlike linear CKA it does NOT need row i of one dataset to be the same
+        example as row i of the other, so row order and sample size are irrelevant (CKA of identical data in another
+        order scored 0.04).
+ 
+        Each column of [x | y] is compared with the Wasserstein distance divided by the pooled standard deviation
         (a shift in standard deviations), and every pair of columns by the change in correlation (so a changed
         feature-target relationship counts too). Sampling noise shrinks like sqrt(1/n + 1/m), so differences below
         noise_k * sqrt(1/n + 1/m) are ignored column by column. The rest is combined as shift and
@@ -1008,7 +1281,7 @@ class PipelineAssembly:
             off = ~np.eye(d, dtype=bool)
             total += np.mean(np.maximum(0.0, np.abs(ca - cb)[off] - floor) ** 2)
         return float(1.0 / (1.0 + (np.sqrt(total) / tau) ** 2))
-
+ 
     def _best_by_similarity(self, candidates, x_c, y_c):
         """(score, (name, params_json, version, fingerprint)) of the candidate whose data looks most like (x_c, y_c)."""
         best_score, best = -1.0, None
@@ -1023,7 +1296,7 @@ class PipelineAssembly:
             if score > best_score + 1e-9:
                 best_score, best = score, (name, params, version, fp)
         return best_score, best
-
+ 
     # ---- signed model blobs: a pickle runs code when loaded, so a blob is only unpickled if it carries a valid HMAC
     # made with a secret that is NOT in the database (blob_key=, env MODEL_MEMORY_KEY, or the '<db>.key' file).
     def _blob_secret(self, create=False):
@@ -1045,13 +1318,13 @@ class PipelineAssembly:
             with open(path, "rb") as f:
                 return f.read().strip() or None
         return None
-
+ 
     def _sign_blob(self, secret, name, key, blob):
         mac = hmac.new(secret, digestmod=hashlib.sha256)
         for part in (name.encode("utf-8"), b"\0", key.encode("utf-8"), b"\0", bytes(blob)):
             mac.update(part)                           # bound to this row, so a blob cannot be moved to another
         return mac.hexdigest()
-
+ 
     def _blob_untrusted_reason(self, blob, name, key, params):
         """None if the blob may be unpickled, else why not."""
         if self.trust_blobs:
@@ -1069,141 +1342,23 @@ class PipelineAssembly:
             return (f"memory {name!r}: the blob's signature does not match (blob or record changed, or signed with "
                     "another key); not unpickling it")
         return None
-
-    def _impute_median(self, a):
-        """Return a float copy with NaNs replaced by column medians (shape unchanged)."""
-        a = self._to_array(a).astype(np.float64, order="C")   # copy
-        if np.isnan(a).any():
-            flat = a.reshape(a.shape[0], -1)             # view into `a`
-            med = np.nanmedian(flat, axis=0)
-            med = np.where(np.isnan(med), 0.0, med)      # all-NaN column fallback
-            rows, cols = np.where(np.isnan(flat))
-            flat[rows, cols] = med[cols]
-        return a
-        
-    
-    def save_model(self, conn, X, Y, model, imputer=None, scaler=None, name=None):
-        if self.db_path is None:
-            raise TypeError('[>] Path to database is missing, consider call PipelineAssembly.init_db(db_path)')
-            
-        if isinstance(model, str):
-            raise TypeError("save_model's signature changed: "
-                            "save_model(conn, X, Y, model_or_pipeline, imputer=None, scaler=None, name=None). "
-                            "The type now comes from the model object, not from a string.")
-     
-        model, p_imp, p_sc = self._split_pipeline(model)
-        imputer = imputer if imputer is not None else p_imp
-        scaler = scaler if scaler is not None else p_sc
-        
-        spec = self.spec_for(model)
-        check_is_fitted(model)
-        key = self._storage_key(model, spec)
-        fingerprint = self._fingerprint(X, Y)
-        
-        is_ct = isinstance(imputer, ColumnTransformer)
-        if spec.needs_preproc and not is_ct and (imputer is None or scaler is None):
-            raise ValueError(f"[>] {spec.key} memories store the imputer and scaler: pass a fitted "
-                             "Pipeline (or imputer= and scaler=)")
-        if is_ct and scaler is not None:
-            raise ValueError("a ColumnTransformer replaces the imputer and scaler: pass only the ColumnTransformer")
-        if not spec.needs_preproc and (imputer is not None or scaler is not None):
-            raise ValueError(f"[>] {spec.key} memories do not store preprocessing, but this pipeline "
-                             "has an imputer/scaler/ColumnTransformer. Predictions after loading would be wrong.")
-                             
-        if not is_ct:
-            self._check_preproc(imputer, scaler)         # also covers explicit imputer=/scaler= arguments
-            for part in (imputer, scaler):
-                if part is not None:
-                    check_is_fitted(part)
-                    
-        params, blob = spec.dump(model)
-        if spec.needs_preproc:
-            params.update(self._ct_to_params(imputer) if is_ct else self._preproc_to_dict(imputer, scaler))
-     
-        x_c, y_c = self._impute_median(self._to_array(X)), self._impute_median(self._to_array(Y))
-        for label, arr in (("x", x_c), ("y", y_c)):
-            problem = self._finite_problem(label, arr)
-            if problem:
-                print(f"[!] cannot look for a memory: {problem}")
-                
-        buf = io.BytesIO()
-        np.savez_compressed(buf, x=x_c, y=y_c)
-     
-        digest = self._name_digest(fingerprint, X)
-        params["name_digest"] = digest
-        with closing(self.init_db(self.db_path)) as conn:
-            name = name or self._auto_name(conn, key, digest)
-            if blob is not None:
-                params["blob_hmac"] = self._sign_blob(self._blob_secret(create=True), name, key, blob)
-            with conn:
-                conn.execute(
-                    "INSERT OR REPLACE INTO model_memory "
-                    "(memory_name, model_sample, model_type, x_shape, y_shape, params, "
-                    "sklearn_version, data_fingerprint, model_blob) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (name, sqlite3.Binary(buf.getvalue()), key, self._shape_str(x_c), self._shape_str(y_c),
-                     json.dumps(params), sklearn.__version__, fingerprint,
-                     sqlite3.Binary(blob) if blob is not None else None),
-                )
-    
-        print(f"[>] saved memory {name!r}")
-        return name
-        
-    def _fingerprint(self, X, Y):
-        """Full-length sha256 of the RAW data: every value, the shapes, and WHERE the NaN are.
-        Numbers are hashed by value (int or float makes no difference); text by its actual strings, so
-        renaming a level changes it."""
-        key = self.fingerprint_key
-        data = f"fp:{key}"
-        
-        h = hashlib.sha256(data.encode("utf-8"))
-        for data in (X, Y):
-            if hasattr(data, "select_dtypes"):                       # a DataFrame, column by column
-                columns = [data[c] for c in data.columns]
-            else:
-                if isinstance(data, pd.Series):
-                    columns = [data]
-                else:
-                    arr = data.detach().cpu().numpy() if hasattr(data, "detach") else np.asarray(data)
-                    columns = [arr] if arr.ndim <= 1 else [arr[:, j] for j in range(arr.shape[1])]
-                    
-            h.update(f"|{len(columns)} columns|".encode())
-            for col in columns:
-                col = pd.Series(col)
-                if pd.api.types.is_numeric_dtype(col) and not pd.api.types.is_bool_dtype(col):
-                    a = col.to_numpy(dtype=np.float64, na_value=np.nan)
-                    nan = np.isnan(a)
-                    h.update(b"n"); h.update(nan.tobytes())
-                    h.update(np.ascontiguousarray(np.where(nan, 0.0, a) + 0.0).tobytes())     # + 0.0: -0.0 becomes 0.0
-                else:                                                # text, category, bool: the actual strings
-                    h.update(b"t")
-                    for v in col.tolist():                           # every value length-prefixed: no separator
-                        if pd.isna(v):                               # to forge, and NaN can never equal a string
-                            h.update(b"N")
-                        else:
-                            s = str(v).encode("utf-8", "surrogatepass")
-                            h.update(b"S" + len(s).to_bytes(8, "little") + s)
-                h.update(f"|{len(col)}|".encode())
-        return h.hexdigest()
-        
-    @staticmethod
-    @contextmanager
-    def strict_feature_names():
-        """Inside this block scikit-learn's "X does not have valid feature names" warning is an ERROR, which catches
-        a DataFrame-trained model being fed a bare array. It used to be switched on for the whole process the moment
-        this module was imported; now it is opt-in and ends with the block:
-            with PipelineAssembly.strict_feature_names():
-                pipe.predict(X)"""
-        with warnings.catch_warnings():
-            warnings.filterwarnings("error", message=".*valid feature names.*")
-            yield
-        
-     
+ 
+    def _no_load(self, status, error=None):
+        """Every failed load returns (None, None, None); last_status / last_error say which kind of failure it was."""
+        self.last_match, self.last_status, self.last_error = None, status, error
+        return None, None, None
+ 
     def load_model(self, x=None, y=None, like=None, threshold=0.9, allow_version_mismatch=False,
                    require_exact=True, strict=False):
         """Returns (model, imputer, scaler), or (None, None, None). After a call, last_status is one of
-        'loaded', 'no_memory', 'version_mismatch', 'no_exact_match', 'below_threshold', 'restore_failed'
-        (last_error holds the reason for the last one), and last_match is None unless this call loaded something.
-        strict=True re-raises a restore error instead of returning None."""
+        'loaded', 'no_memory', 'version_mismatch', 'no_exact_match', 'below_threshold', 'restore_failed',
+        'invalid_data', 'untrusted_blob' (last_error holds the reason for the last three), and last_match is None
+        unless this call loaded something. strict=True re-raises those errors instead of returning None.
+        threshold: with require_exact=False, the minimum data_similarity (0..1) for a memory to be accepted."""
+        samples_none = x is None or y is None or like 
+        if samples_none:
+            print('[>] Some samples are None or model instance is missing, cannot proceed to save models')
+    
         if self.db_path is None:
             raise TypeError('[>] Path to database is missing, consider call PipelineAssembly.init_db(db_path)')
         if x is None or y is None or like is None:
@@ -1212,7 +1367,7 @@ class PipelineAssembly:
         self.last_match = self.last_status = self.last_error = None
         with closing(self.init_db(self.db_path)) as conn:
             return self._load_model(conn, x, y, like, threshold, allow_version_mismatch, require_exact, strict)
-
+ 
     def _load_model(self, conn, x, y, like, threshold, allow_version_mismatch, require_exact, strict):
         spec = self.spec_for(like)
         key = self._storage_key(like, spec)
@@ -1224,9 +1379,12 @@ class PipelineAssembly:
                 if strict:
                     raise ValueError(problem)
                 return self._no_load('invalid_data', problem)
-                
         fingerprint = self._fingerprint(x, y)
      
+        # the blob column is not selected: only the small CKA samples are needed to rank
+        # candidates, and a forest blob can be tens of MB per row.
+        # newest first, on an exact CKA tie the most recent memory wins.
+        # candidates: same model type and the same NUMBER OF COLUMNS (similarity does not need the same number of rows)
         raw = conn.execute("""SELECT model_sample, memory_name, params, sklearn_version, data_fingerprint,
                                      x_shape, y_shape
                               FROM model_memory
@@ -1234,7 +1392,7 @@ class PipelineAssembly:
                               ORDER BY created_at DESC, rowid DESC""", (key,)).fetchall()
         want = (self._cols_of(x_c.shape), self._cols_of(y_c.shape))
         rows = [r[:5] for r in raw if (self._stored_cols(r[5]), self._stored_cols(r[6])) == want]
-
+ 
         if not rows:
             print(f'[>] No {key} memory found matching samples')
             return self._no_load('no_memory')
@@ -1248,7 +1406,7 @@ class PipelineAssembly:
             candidates.append(row)
         if not candidates:
             return self._no_load('version_mismatch')
-
+ 
         exact_row = next((r for r in candidates if r[4] is not None and r[4] == fingerprint), None)
         if exact_row is not None:
             best, best_score, exact = exact_row[1:], 1.0, True
@@ -1265,7 +1423,7 @@ class PipelineAssembly:
                           f"is not accepted: {why} (require_exact=True), returning None.")
                 return self._no_load('no_exact_match')
      
-        if best is None or best_score <= threshold:
+        if best is None or best_score < threshold:
             print(f'[>] No matching saved {key} model found (score={best_score}), returning None.')
             return self._no_load('below_threshold')
      
@@ -1287,7 +1445,6 @@ class PipelineAssembly:
                         if strict:
                             raise PermissionError(why)
                         return self._no_load('untrusted_blob', why)
-                        
             model = spec.restore(p, blob)
             if model is None:
                 return self._no_load('restore_failed', 'the restore function returned None (see the messages above)')
@@ -1307,10 +1464,11 @@ class PipelineAssembly:
             return self._no_load('restore_failed', f"{type(e).__name__}: {e}")
      
         self.last_status, self.last_error = "loaded", None
-        self.last_match = {"name": name, "key": key, "exact": exact, "similarity": best_score,
+        self.last_match = {"name": name, "key": key, "exact": exact, "similarity": best_score, "cka": best_score,   # "cka": old name, same number
+                           
                            "fingerprint": stored_fp[:12] if stored_fp else None}
         if exact:
-            print(f"[>] loaded {key} memory {name!r} (exact data match with similarity: {best_score:.1%})")
+            print(f"[>] loaded {key} memory {name!r} (exact data match with similarity: {best_score:.1%}")
         elif exact is None:
             print(f"[>] loaded {key} memory {name!r} (Similarity: {best_score:.1%}; saved before data fingerprints existed, "
                   "so whether the data is identical is unknown)")
@@ -1319,19 +1477,28 @@ class PipelineAssembly:
         return model, imputer, scaler
      
      
-    def list_memories(self, conn):
-        rows = conn.execute("""SELECT memory_name, model_type, x_shape, y_shape, sklearn_version,
-                                      created_at, LENGTH(model_sample) + COALESCE(LENGTH(model_blob), 0)
-                               FROM model_memory ORDER BY created_at DESC, rowid DESC""").fetchall()
+ 
+    def list_memories(self, conn=None):
+        db_path = self.db_path
+        if db_path is None:
+            raise TypeError('[>] Path to database is missing, consider call PipelineAssembly.init_db(db_path)')
+        if conn is None:
+            with closing(self.init_db(db_path)) as conn:
+	            rows = conn.execute("""SELECT memory_name, model_type, x_shape, y_shape, sklearn_version,
+	                                          created_at, LENGTH(model_sample) + COALESCE(LENGTH(model_blob), 0)
+	                                   FROM model_memory ORDER BY created_at DESC, rowid DESC""").fetchall()
+        else:
+            rows = conn.execute("""SELECT memory_name, model_type, x_shape, y_shape, sklearn_version,
+	                                          created_at, LENGTH(model_sample) + COALESCE(LENGTH(model_blob), 0)
+	                                   FROM model_memory ORDER BY created_at DESC, rowid DESC""").fetchall()
+			                       
         w = max([len(r[0]) for r in rows] + [4]) + 2
         wt = max([len(r[1]) for r in rows] + [4]) + 2          # composite keys are long: transformed_target:ridge/standard
         print(f"{'name':<{w}}{'type':<{wt}}{'x':<14}{'y':<9}{'sklearn':<9}{'KB':>8}  created")
         for n, t, xs, ys, v, c, size in rows:
-            print(f"{n:<{w}}{t:<{wt}}{xs:<14}{ys:<9}{str(v):<9}{size / 1024:>8.1f}  {c}")
+            print(f"{n:<{w}}{t:<{wt}}{xs:<14}{ys:<9}{str(v):<9}{(size or 0) / 1024:>8.1f}  {c}")
         return rows
-        
-     
-     
+ 
     def grow_forest(self, model, X, y, extra_trees=100, max_trees=1000):
         """
         A forest cannot be nudged like an MLP. warm_start keeps every old tree untouched
@@ -1353,8 +1520,7 @@ class PipelineAssembly:
                          oob_score=False)      # OOB is meaningless once old trees meet new rows
         model.fit(X, y)
         return model
-     
-     
+ 
     def _grow(self, model, X, y, extra_trees=100, max_trees=1000, **_):
         self.grow_forest(model, X, y, extra_trees=extra_trees, max_trees=max_trees)
      
@@ -1398,23 +1564,7 @@ class PipelineAssembly:
                              "so predictions would change. Put the SimpleImputer first.")
         self._check_preproc(imputer, scaler)
         return obj.steps[-1][1], imputer, scaler
-        
-    def _check_preproc(self, imputer, scaler):
-        """The only imputer/scaler this memory can rebuild. Applies to a pipeline AND to explicit imputer=/scaler=."""
-        if imputer is not None:
-            if not isinstance(imputer, SimpleImputer):
-                raise TypeError(f"imputer must be a SimpleImputer, not {type(imputer).__name__}")
-            if imputer.strategy != "median" or imputer.add_indicator:
-                raise ValueError("only SimpleImputer(strategy='median') without add_indicator can be stored")
-            if not pd.isna(imputer.missing_values):
-                raise ValueError("only SimpleImputer(missing_values=np.nan) can be stored")
-        if scaler is not None:
-            if not isinstance(scaler, StandardScaler):
-                raise TypeError(f"scaler must be a StandardScaler, not {type(scaler).__name__}")
-            if not (scaler.with_mean and scaler.with_std):
-                raise ValueError("only a default StandardScaler can be stored")
-     
-     
+ 
     def new_pipeline(self, model, X=None, categorical=None):
         """Fresh, unfitted pipeline with the preprocessing this model type uses."""
         spec = self.spec_for(model)
@@ -1457,13 +1607,14 @@ class PipelineAssembly:
             steps.append(("scaler", scaler))
         return Pipeline(steps + [("model", model)])
      
+     
     def _update_traits(self, model, spec):
         kind, partial = spec.update_kind, spec.partial_classes
         if kind == "inherit":                                   # TransformedTargetRegressor: its inner regressor decides
             inner = self.spec_for(model.regressor_)
             kind, partial = inner.update_kind, inner.partial_classes
         return kind, partial
-        
+ 
     def update(self, pipe, X, y, replay=None, forget_ok=False, **kw):
         """Preprocess with the LOADED imputer/scaler, then apply the model's own update rule.
         How much of the old fit survives depends on the model (spec.update_kind):
@@ -1489,23 +1640,34 @@ class PipelineAssembly:
         Xt = X if len(pipe.steps) == 1 else pipe[:-1].transform(X)
         spec.update(model, Xt, y, **kw)
         return pipe
-        
-    def _check_update_classes(self, model, y, partial):
-        """A classifier's label set is fixed when it is fitted. Refuse a batch that would silently break it."""
-        classes = getattr(model, "classes_", None)
-        if classes is None:
-            return
-        seen = set(np.unique(np.asarray(y)).tolist())
-        known = set(np.asarray(classes).tolist())
-        if seen - known:
-            raise ValueError(f"the new data has labels the model has never seen: {sorted(seen - known)} "
-                             f"(it knows {sorted(known)}). Refit from scratch with new_pipeline() instead.")
-        if (known - seen) and not partial:
-            raise ValueError(f"the new data has no samples of {sorted(known - seen)}, which {type(model).__name__} "
-                             "knows. Updating on a batch that lacks a class would break it; include every class "
-                             "(replay=(X_old, y_old) adds the old rows).")
-        
+ 
     # ---------------------------------------------------------------- save / load
+    def _name_digest(self, fingerprint, X):
+        """What identifies a memory: the fingerprint of the raw data (values AND where the NaN are) plus the column
+        NAMES, which the fingerprint leaves out. Hashing the median-imputed arrays instead would give a dataset with a
+        NaN and the same dataset with that NaN already filled by the median one name, so the second save replaced the
+        first."""
+        h = hashlib.sha256(fingerprint.encode())
+        if hasattr(X, "columns"):
+            h.update(json.dumps([str(c) for c in X.columns]).encode("utf-8"))
+        return h.hexdigest()
+ 
+    def _auto_name(self, conn, key, digest):
+        """<model key>_<digest prefix>; the prefix grows if that name is taken by a different dataset, so a save can
+        only ever replace the memory of the SAME data."""
+        base = key.replace(':', '_').replace('/', '_')
+        for n in (12, 16, 24, 32, 64):
+            cand = f"{base}_{digest[:n]}"
+            row = conn.execute("SELECT params FROM model_memory WHERE memory_name = ?", (cand,)).fetchone()
+            if row is None:
+                return cand
+            try:
+                if json.loads(row[0]).get("name_digest") == digest:
+                    return cand                                   # the same data: replace it
+            except Exception:
+                pass
+        raise RuntimeError("could not find a free memory name")
+    
     
     
     def suggest_metrics(self, y, prefer=None, use_probabilities=False, cv=5, stratified=True):
@@ -1526,7 +1688,7 @@ class PipelineAssembly:
             raise ValueError("prefer must be None, 'recall' or 'precision'")
         if cv < 2:
             raise ValueError("cv must be at least 2")
-
+ 
         y = np.asarray(y)
         if y.ndim == 2 and y.shape[1] == 1:
             y = y.ravel()
@@ -1536,7 +1698,7 @@ class PipelineAssembly:
         k, n = len(classes), len(y)
         if k < 2:
             raise ValueError("y has only one class")
-
+ 
         ratio = counts.max() / counts.min()
         if ratio < 1.5:
             balance = "balanced"
@@ -1545,11 +1707,11 @@ class PipelineAssembly:
         else:
             balance = "strongly imbalanced"
         imbalanced = balance != "balanced"
-
+ 
         reasons = [f"{k} classes, {n} samples, {balance} "
                    f"(largest/smallest class = {ratio:.1f}x)"]
         warns = []
-
+ 
         # ---- stratified CV needs every class to appear in every fold
         safe_cv = int(min(cv, counts.min()))
         if safe_cv < 2:
@@ -1561,7 +1723,7 @@ class PipelineAssembly:
         if n < 300:
             warns.append(f"only {n} samples: every score is noisy, "
                          "prefer repeated CV and don't over-trust small gaps")
-
+ 
         binary = k == 2
         pos_label = None
         if binary and not set(classes.tolist()) <= {0, 1, False, True}:
@@ -1569,7 +1731,7 @@ class PipelineAssembly:
             warns.append(f"labels are {classes.tolist()}, not 0/1: f1, precision, recall and average_precision "
                          f"are returned as scorers with pos_label={pos_label!r} (the larger label, which is also "
                          "predict_proba's second column), so they work as they are.")
-
+ 
         # ---------------------------------------------------------- choose primary
         if use_probabilities:
             primary = "neg_log_loss"
@@ -1598,7 +1760,7 @@ class PipelineAssembly:
                 primary = "f1_macro"
                 reasons.append("imbalanced multiclass data: macro-F1 gives every "
                                "class equal weight")
-
+ 
         # ------------------------------------------------- supporting metrics
         extra = []
         if binary:
@@ -1616,11 +1778,11 @@ class PipelineAssembly:
             if prefer:
                 extra += ["precision_macro", "recall_macro"]
         extra.append("neg_log_loss")         # cheap to compute, good to watch
-
+ 
         scoring = [primary] + [m for m in dict.fromkeys(extra) if m != primary]
         if "accuracy" not in scoring:
             scoring.append("accuracy")       # always useful as a familiar baseline
-
+ 
         # ---------------------------------------------------- feasibility checks
         # With stratified folds (an integer cv) every class is in every validation fold, because
         # safe_cv <= the smallest class. A plain KFold gives no such guarantee.
@@ -1637,7 +1799,7 @@ class PipelineAssembly:
             reasons.append("roc_auc*, average_precision and neg_log_loss need "
                            "predict_proba: MLPClassifier has it, but SVC() needs "
                            "probability=True")
-
+ 
         if pos_label is not None:
             label_scorers = {
                 "f1": make_scorer(f1_score, pos_label=pos_label),
@@ -1647,14 +1809,12 @@ class PipelineAssembly:
                                                  response_method=("decision_function", "predict_proba")),
             }
             scoring = {m: label_scorers.get(m, m) for m in scoring}
-
+ 
         return MetricAdvice(primary, scoring, safe_cv, reasons, warns)
-        
+ 
     # ---- linear regression (JSON) ----
     def _linear_dump(self, m):
-        linear_hyper = self.linear_hyper
-        if linear_hyper is None:
-            linear_hyper = ["fit_intercept", "positive", "copy_X", "n_jobs", "tol"]
+        linear_hyper = self.linear_hyper          # None = store every setting (alpha, solver, ...)
         return {
             "kind": "linear_regression",
             # no "classes": a regressor has none. np.asarray because intercept_ is a plain
@@ -1664,23 +1824,26 @@ class PipelineAssembly:
             "n_features": int(m.n_features_in_),
             "rank": int(m.rank_) if hasattr(m, "rank_") else None,
             "singular": np.asarray(m.singular_).tolist() if hasattr(m, "singular_") else None,
-            "hyper": self._json_safe(m.get_params(), linear_hyper),
+            "hyper": self._json_safe(m.get_params(), linear_hyper, defaults=self._default_params(m)),
         }, None
-        
-    
-        
+ 
     def _linear_restore(self, p, blob, cls=LinearRegression):
         valid = cls().get_params()
-        hyper = {k: v for k, v in p.get("hyper", {}).items() if k in valid}
+        hyper = {k: v for k, v in self._json_restore(p.get("hyper", {})).items() if k in valid}
         if isinstance(hyper.get("alpha"), list):
             hyper["alpha"] = np.array(hyper["alpha"])
-        model = cls(**hyper)
+        # The dummy fit below runs on zeros. A solver such as sag/saga divides by the data's scale (0 here) and raises
+        # ZeroDivisionError, so the dummy fit uses solver="auto" and the real solver is put back afterwards.
+        real_solver = hyper.get("solver")
+        model = cls(**({**hyper, "solver": "auto"} if "solver" in valid else hyper))
         
         coef = np.array(p["coef"], dtype=float)
         n_targets = coef.shape[0] if coef.ndim == 2 else None      # 2-D coef_ = several targets
         X_dummy = np.zeros((2, p["n_features"]))
         y_dummy = np.zeros(2) if n_targets is None else np.zeros((2, n_targets))
         model.fit(X_dummy, y_dummy)                  # builds sklearn's own bookkeeping
+        if real_solver is not None:
+            model.set_params(solver=real_solver)
  
         model.coef_ = coef
         intercept = np.array(p["intercept"], dtype=float)
@@ -1735,13 +1898,24 @@ class PipelineAssembly:
                 "ranking": [(display(classes[i]), round(float(p[i]), 3)) for i in order],
             })
         return rows
-        
+ 
     def model_keys(self, task=None):
         """Registered model keys in registration order, optionally only one task
         ("classification" / "regression")."""
         return [k for k, s in self._REGISTRY.items() if task is None or s.task == task]
-        
-# --------- test early stopping
+ 
+    @staticmethod
+    @contextmanager
+    def strict_feature_names():
+        """Inside this block scikit-learn's "X does not have valid feature names" warning is an ERROR, which catches
+        a DataFrame-trained model being fed a bare array. It used to be switched on for the whole process the moment
+        this module was imported; now it is opt-in and ends with the block:
+            with PipelineAssembly.strict_feature_names():
+                pipe.predict(X)"""
+        with warnings.catch_warnings():
+            warnings.filterwarnings("error", message=".*valid feature names.*")
+            yield
+
 def calculate_early_stopping(X_train, y_train):
     Xa_raw, Xv_raw, ya, yv = train_test_split(X_train, y_train, test_size=0.2,
                                               stratify=y_train, random_state=0)
@@ -1781,8 +1955,7 @@ def calculate_early_stopping(X_train, y_train):
         
     return stopping
     
-        
-
+    
 # ------------------ SECONDARY PART OF THE LIBRARY BELOW ----------------
 
 
