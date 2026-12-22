@@ -12,7 +12,7 @@
   - [PipelineAssembly using TransformedTargetRegressor with SGDRegressor](#using-transformedtargetregressor-with-sgdregressor)
   - [PipelineAssembly using TransformedTargetRegressor with Ridge](#using-transformedtargetregressor-with-ridge)
   - NOTE: some parameters are unsaved by PipelineAssembly, for more details, read:
-    - path: [unsaved_params.md](split-READMEs/unsaved_params_docs.md)
+    - path: [unsaved_params.md](unsaved_params_docs.md)
   
 
 
