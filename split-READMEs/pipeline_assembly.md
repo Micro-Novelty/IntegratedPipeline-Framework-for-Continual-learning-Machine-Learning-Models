@@ -1,6 +1,6 @@
 ### Usage documentations:
 - This documentations below are explaining how to use PipelineAssembly using regular scikit-learn Pipeline and TransformedTargetRegressor that contains classification or regression model:
-- [Functions explanation](#functions-explanation)
+- [Functions explanation](#functions-explanations)
 - [Classification Models:](#classification-models)
    - [PipelineAssembly using RandomForestClassifier](#using-randomforestclassifier)
    - [PipelineAssembly using LogisticRegression](#using-logisticregression)
