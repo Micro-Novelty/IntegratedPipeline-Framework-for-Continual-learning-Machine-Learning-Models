@@ -24,8 +24,8 @@ ________________________________________________________________________________
 - **PipelineAssembly(hyper_setup=None, mlp_defaults=None, linear_hyper=None, sgd_avg_state=None,
                  sgd_hyper=None, sample_rows=5000, blob_key=None, trust_blobs=False)**
 
-   - Default usage (for only MLP model) = PipelineAssembly(mlp_defaults=defaults)
-   - Deefault usage (for other models except MLP) = PipelineAssembly()
+   - > Default usage (for only MLP model) = PipelineAssembly(mlp_defaults=defaults)
+   - > Default usage (for other models except MLP) = PipelineAssembly() # no arguments.
    - Constructor parameters (all optional)
     -------------------------------------
     - hyper_setup : list of str, or None (default)
