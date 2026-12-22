@@ -120,7 +120,7 @@ except ImportError as e:
 # ----------------------------------- FIRST PART OF THE LIBRARY BELOW -----------------
 
 
-_SCHEMA = """CREATE TABLE IF NOT EXISTS model_memory (
+_SCHEMA_1 = """CREATE TABLE IF NOT EXISTS model_memory (
     memory_name TEXT PRIMARY KEY,
     model_sample BLOB,
     model_type TEXT,
@@ -689,7 +689,6 @@ class PipelineAssembly:
         model.fit(X, y)
  
     def _mlp_restore(self, p, blob, cls=MLPClassifier):
-        # only fills settings an OLDER memory did not store (new memories store every setting), so no message
         mlp_defaults = self._mlp_fallback()
  
         model = cls(hidden_layer_sizes=tuple(p["hidden_layer_sizes"]),
@@ -710,10 +709,10 @@ class PipelineAssembly:
         # random_state falls back to 42 only when the saved one could not be stored (a RandomState instance;
         # _json_safe warned about that when the memory was saved)
  
-        # the dummy fit's counters belong to throw-away data: put the saved ones back (older memories lack them)
+        # the dummy fit's counters belong to throw-away data.
         if "t" in p:
             model.t_, model.n_iter_, model.loss_ = float(p["t"]), int(p["n_iter"]), float(p["loss"])
-        # ...and its early-stopping bookkeeping was initialised for ITS settings, so redo it for the real ones
+        # ...and its early-stopping bookkeeping was initialised for ITS settings, redo it for the real ones
         self._mlp_reset_stopping_state(model)
         return model
  
@@ -888,7 +887,7 @@ class PipelineAssembly:
         save/load/list close theirs."""
         conn = sqlite3.connect(self.get_database_path(db_path), timeout=10)
         try:
-            conn.execute(_SCHEMA)          # table always exists
+            conn.execute(_SCHEMA_1)          # table always exists
             have = {r[1] for r in conn.execute("PRAGMA table_info(model_memory)")}
             if "params" not in have:             # cannot be added later (NOT NULL), so say so now, not at the first SELECT
                 raise RuntimeError(
