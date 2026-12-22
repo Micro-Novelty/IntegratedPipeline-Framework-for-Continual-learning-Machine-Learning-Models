@@ -1,6 +1,6 @@
 ### Usage documentations:
 - This documentations below are explaining how to use PipelineAssembly using regular scikit-learn Pipeline and TransformedTargetRegressor that contains classification or regression model:
-- [Functions explanation](#functions-explanation:)
+- [Functions explanation](#functions-explanation)
 - [Classification Models:](#classification-models)
    - [PipelineAssembly using RandomForestClassifier](#using-randomforestclassifier)
    - [PipelineAssembly using LogisticRegression](#using-logisticregression)
@@ -16,7 +16,9 @@
   
 
 
-### Functions explanations:
+______________________________________________________________________________________________________________
+
+### Functions explanations
 - Functions that are important for initiating external memory setup:
 
 - **PipelineAssembly(hyper_setup=None, mlp_defaults=None, linear_hyper=None, sgd_avg_state=None,
