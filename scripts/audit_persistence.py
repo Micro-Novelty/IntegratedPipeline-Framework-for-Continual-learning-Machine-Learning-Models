@@ -4,7 +4,6 @@ Persistence audit for PipelineAssembly.
 Measures, for the scikit-learn you have installed, what survives save_model -> load_model:
   * every constructor parameter of every supported estimator and preprocessor
   * every public fitted attribute (names ending in "_")
-and writes PERSISTENCE.md (the documentation) from the measurements, so it cannot drift from the code.
 
     python audit_persistence.py                      # uses pipeline_assembly.py next to this file
     python audit_persistence.py --module other.py    # audit another copy of the class
