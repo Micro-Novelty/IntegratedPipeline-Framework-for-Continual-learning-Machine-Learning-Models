@@ -169,6 +169,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 500
     needs: [cythonize, build-rust-wheels]
+    if: ${{ !cancelled() && needs.cythonize.result == 'success' }}
     env:
       CIBW_PLATFORM: linux
       CIBW_ARCHS: x86_64
@@ -267,7 +268,7 @@ jobs:
     name: Build Linux wheels (aarch64)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 500
-    if: github.event_name != 'pull_request'
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.cythonize.result == 'success' }}
     needs: [cythonize, build-rust-wheels]
     env:
       CIBW_PLATFORM: linux
@@ -367,6 +368,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 30
     needs: [cythonize, build-rust-wheels]
+    if: ${{ !cancelled() && needs.cythonize.result == 'success' }}
     env:
       CIBW_PLATFORM: macos
       CIBW_ARCHS: "x86_64 arm64"
@@ -392,7 +394,7 @@ jobs:
       - name: Download Rust wheels (macOS)
         uses: actions/download-artifact@v4
         with:
-          name: rust-wheels-macos-latest
+          name: rust-wheels-macos-15
           path: /tmp/rust-wheels
 
       - name: Copy build-configs/pyproject.toml to root
@@ -433,6 +435,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     needs: [cythonize, build-rust-wheels]
+    if: ${{ !cancelled() && needs.cythonize.result == 'success' }}
     env:
       CIBW_PLATFORM: windows
       CIBW_ARCHS: AMD64
