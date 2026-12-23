@@ -132,7 +132,7 @@ saved_model, saved_imputer, saved_scaler = mod.load_model(X, y, like=chosen_mode
 # if saved_model is not None, the imputer and scaler is guaranteed to exist.
 if saved_model is not None:
     # This function assembles a new Pipeline with the saved model parameters and weights.
-    pipeline = mod.build_pipeline(saved, imputer, scaler)   
+    pipeline = mod.build_pipeline(saved_model, saved_imputer, saved_scaler)   
     # preprocess with the loaded imputer and scaler (IMPORTANT FUNCTION) after build_pipeline().
     mod.update(pipeline, X_train, y_train)
 
