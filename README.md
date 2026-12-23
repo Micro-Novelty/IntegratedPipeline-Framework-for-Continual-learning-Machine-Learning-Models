@@ -296,6 +296,11 @@ ________________________________________________________________________________
 >   - Continual-learning with memory persistence now has its own Automated workflow example that handles save and load memory properly while also handles different task categories (classification and regression type).
 >   - Transformer is optimized for small samples using Novel alpha-based computing:
       - > *alpha-based computing for Transformer documentation:* [introduction, proofs and demo scripts](https://github.com/Micro-Novelty/IntegratedPipeline-Framework-for-Continual-learning-Machine-Learning-Models/tree/introduction)
+>   - benchmark documentation for QAT geometric init used inside the library:
+>     - [benchmark_docs](performance_logs/benchmark_docs.md)
+>   - benchmark scripts for reproducibility:
+>     - There are plenty of python scripts you can try in QAT_benchmark_scripts folder.
+>     - [benchmark_scripts](QAT_benchmark_scripts/init_benchmark.py)
 
 ___________________________________________________________________________________________________       
 <img width="1280" height="600" alt="WhatsApp Image 2026-05-27 at 07 16 32" src="https://github.com/user-attachments/assets/4b58a556-45a3-419b-96fd-9c1b76cac574" />
