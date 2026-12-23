@@ -123,7 +123,7 @@ saved_model, saved_imputer, saved_scaler = mod.load_model(X, y, like=chosen_mode
 
 # if saved_model is not None, the imputer and scaler is guaranteed to exist.
 if saved_model is not None:
-    pipeline = mod.build_pipeline(saved, imputer, scaler)   
+    pipeline = mod.build_pipeline(saved_model, saved_imputer, saved_scaler)   
     mod.update(pipeline, X_train, y_train)
 
 else:
@@ -172,7 +172,7 @@ saved_model, saved_imputer, saved_scaler = mod.load_model(X, y, like=chosen_mode
 
 # if saved_model is not None, the imputer and scaler is guaranteed to exist.
 if saved_model is not None:
-    pipeline = mod.build_pipeline(saved, imputer, scaler)   
+    pipeline = mod.build_pipeline(saved_model, saved_imputer, saved_scaler)   
     mod.update(pipeline, X_train, y_train)
 
 else:
@@ -220,7 +220,7 @@ saved_model, saved_imputer, saved_scaler = mod.load_model(X, y, like=chosen_mode
 
 # if saved_model is not None, the imputer and scaler is guaranteed to exist.
 if saved_model is not None:
-    pipeline = mod.build_pipeline(saved, imputer, scaler)   
+    pipeline = mod.build_pipeline(saved_model, saved_imputer, saved_scaler)   
     mod.update(pipeline, X_train, y_train)
 
 else:
@@ -270,7 +270,7 @@ saved_model, saved_imputer, saved_scaler = mod.load_model(X, y, like=chosen_mode
 
 # if saved_model is not None, the imputer and scaler is guaranteed to exist.
 if saved_model is not None:
-    pipeline = mod.build_pipeline(saved, imputer, scaler)   
+    pipeline = mod.build_pipeline(saved_model, saved_imputer, saved_scaler)   
     mod.update(pipeline, X_train, y_train)
 
 else:
@@ -318,7 +318,7 @@ saved_model, saved_imputer, saved_scaler = mod.load_model(X, y, like=chosen_mode
 
 # if saved_model is not None, the imputer and scaler is guaranteed to exist.
 if saved_model is not None:
-    pipeline = mod.build_pipeline(saved, imputer, scaler)   
+    pipeline = mod.build_pipeline(saved_model, saved_imputer, saved_scaler)   
     mod.update(pipeline, X_train, y_train)
 
 else:
@@ -373,7 +373,7 @@ saved_model, saved_imputer, saved_scaler = mod.load_model(X, y, like=chosen_mode
 
 # if saved_model is not None, the imputer and scaler is guaranteed to exist.
 if saved_model is not None:
-    pipeline = mod.build_pipeline(saved, imputer, scaler)   
+    pipeline = mod.build_pipeline(saved_model, saved_imputer, saved_scaler)   
     mod.update(pipeline, X_train, y_train)
 
 else:
@@ -433,7 +433,7 @@ saved_model, saved_imputer, saved_scaler = mod.load_model(X, y, like=chosen_mode
 
 # if saved_model is not None, the imputer and scaler is guaranteed to exist.
 if saved_model is not None:
-    pipeline = mod.build_pipeline(saved, imputer, scaler)   
+    pipeline = mod.build_pipeline(saved_model, saved_imputer, saved_scaler)   
     mod.update(pipeline, X_train, y_train)
 
 else:
@@ -487,7 +487,7 @@ saved_model, saved_imputer, saved_scaler = mod.load_model(X, y, like=chosen_mode
 
 # if saved_model is not None, the imputer and scaler is guaranteed to exist.
 if saved_model is not None:
-    pipeline = mod.build_pipeline(saved, imputer, scaler)   
+    pipeline = mod.build_pipeline(saved_model, saved_imputer, saved_scaler)   
     mod.update(pipeline, X_train, y_train)
 
 else:
