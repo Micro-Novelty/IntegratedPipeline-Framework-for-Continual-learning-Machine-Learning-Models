@@ -1538,12 +1538,12 @@ class PipelineAssembly:
         for step_name, step in obj.steps[:-1]:
             if isinstance(step, SimpleImputer):
                 if imputer is not None:
-                    raise ValueError("the pipeline has more than one SimpleImputer; only one can be stored")
+                    raise ValueError("[>] the pipeline has more than one SimpleImputer; only one can be stored")
                 imputer = step
                 roles.append("imputer")
             elif isinstance(step, StandardScaler):
                 if scaler is not None:
-                    raise ValueError("the pipeline has more than one StandardScaler; only one can be stored")
+                    raise ValueError("[>] the pipeline has more than one StandardScaler; only one can be stored")
                 scaler = step
                 roles.append("scaler")
             elif isinstance(step, ColumnTransformer):
@@ -1551,7 +1551,7 @@ class PipelineAssembly:
             else:
                 extra.append(f"{step_name}={type(step).__name__}")
         if extra:
-            raise ValueError("the pipeline has steps this memory cannot store: "
+            raise ValueError("[>] the pipeline has steps this memory cannot store: "
                              + ", ".join(extra))
         if cts:
             if len(cts) > 1 or imputer is not None or scaler is not None:
@@ -1559,7 +1559,7 @@ class PipelineAssembly:
             self._ct_parts(cts[0])                   # validate NOW, with a precise message
             return obj.steps[-1][1], cts[0], None    # the ColumnTransformer travels in the imputer's slot
         if roles == ["scaler", "imputer"]:
-            raise ValueError("the pipeline scales BEFORE it imputes, but a memory rebuilds imputer -> scaler, "
+            raise ValueError("[>] the pipeline scales BEFORE it imputes, but a memory rebuilds imputer -> scaler, "
                              "so predictions would change. Put the SimpleImputer first.")
         self._check_preproc(imputer, scaler)
         return obj.steps[-1][1], imputer, scaler
