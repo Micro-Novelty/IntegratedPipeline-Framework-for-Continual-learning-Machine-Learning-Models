@@ -79,7 +79,26 @@ async def p2p_tasks(X=None, y=None, titles=None, rules=None, task='classificatio
       #   ]
       # }
 
+   # pair config needed for for security using key for better security during message-to-message share, (PEER_KEY_AB must be hidden from public).
+    PEER_KEY_AB = "<your-peer-for-node-a-and-b>"
+    key_ab = PEER_KEY_AB.encode("utf-8")
 
+    # "node-a" and "node-b" can be changed to whatever string user liked.
+    # agent1 is "node-a", while agent2 used "node-b".
+    agent1.peer_configure("node-a", {"node-b": key_ab},
+        peer_addresses={("10.0.0.2", 5655): "node-b"}, # IP must be different (depend on the machine), port must match with agent2. user can put this peer_address in known_peers inside consecutive_peer_config.json.
+        rule_peers={"node-b"}) # rule_peers argument helps to send test_titles/rules to agent2 (node-b).
+      
+    agent2.peer_configure("node-b", {"node-a": key_ab},
+        peer_addresses={("10.0.0.1", 5655): "node-a"}, # port must match with agent1, user can put this peer_address in known_peers inside consecutive_peer_config.json.
+        rule_peers={"node-a"})  # rule_peers argument helps to send test_titles/rules to agent1 (node-a).
+   # updated "known_peers" in consecutive_peer_config.json:
+   #  "known_peers": [ 
+         #    ["127.0.0.1", 5555], can be modified using real IP or local IP.
+         #    ["127.0.0.1", 5556],
+         #    ["10.0.0.1", 5655],
+         #    ["10.0.0.2", 5655].
+      #   ]
    try:
       # Start both agents
       print("\n🚀 Starting Agent 1...")
