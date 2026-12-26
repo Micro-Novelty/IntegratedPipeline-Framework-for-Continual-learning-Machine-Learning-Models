@@ -1,4 +1,5 @@
 import numpy as np
+import selectors
 from sklearn.preprocessing import StandardScaler
 import pandas as pd
 from sklearn.feature_extraction.text import CountVectorizer
@@ -2341,6 +2342,89 @@ def get_dataset(df, feature_cols, target_col_name, window_size, horizon=1):
     
     return X, y, config
 
+
+# ===== P2P AUTHENTICATE SETUPS =======
+class AuthError(Exception):
+    pass
+ 
+ 
+def _mac(key: bytes, *parts) -> str:
+    # JSON list encoding keeps field boundaries unambiguous
+    return hmac.new(key, json.dumps(parts).encode(), hashlib.sha256).hexdigest()
+ 
+ 
+def _field(msg, name) -> str:
+    value = msg.get(name) if isinstance(msg, dict) else None
+    if not isinstance(value, str) or not 0 < len(value) <= 128 or not value.isascii():
+        raise AuthError(f"bad or missing field: {name}")
+    return value
+ 
+ 
+def _check_key(key) -> bytes:
+    if not isinstance(key, bytes) or len(key) < 32:
+        raise AuthError("unknown peer, or key shorter than 32 bytes")
+    return key
+ 
+ 
+def server_handshake(send, recv, server_id: str, peer_keys: dict):
+    """peer_keys: {node_id: key bytes}. Returns (node_id, session_key)."""
+    ns = secrets.token_hex(32)
+    send({"nonce": ns, "server_id": server_id})
+    reply = recv()
+    node_id = _field(reply, "node_id")
+    nc = _field(reply, "nonce")
+    proof = _field(reply, "proof")
+    key = _check_key(peer_keys.get(node_id))
+    if not hmac.compare_digest(proof, _mac(key, "client", server_id, node_id, ns, nc)):
+        raise AuthError("bad proof")
+    send({"proof": _mac(key, "server", server_id, node_id, ns, nc)})
+    return node_id, bytes.fromhex(_mac(key, "session", server_id, node_id, ns, nc))
+ 
+ 
+def client_handshake(send, recv, node_id: str, expected_server_id: str, key: bytes):
+    """Returns the session key once the server has proved it holds the key."""
+    _check_key(key)
+    hello = recv()
+    server_id = _field(hello, "server_id")
+    ns = _field(hello, "nonce")
+    if server_id != expected_server_id:
+        raise AuthError("unexpected server")
+    nc = secrets.token_hex(32)
+    send({"node_id": node_id, "nonce": nc,
+          "proof": _mac(key, "client", server_id, node_id, ns, nc)})
+    if not hmac.compare_digest(_field(recv(), "proof"),
+                               _mac(key, "server", server_id, node_id, ns, nc)):
+        raise AuthError("server failed to prove the key")
+    return bytes.fromhex(_mac(key, "session", server_id, node_id, ns, nc))
+ 
+ 
+class SecureChannel:
+    """Mandatory per-message MAC with direction and sequence number."""
+ 
+    def __init__(self, session_key: bytes, is_server: bool):
+        self._key = session_key
+        self._out, self._in = ("s2c", "c2s") if is_server else ("c2s", "s2c")
+        self._send_seq = self._recv_seq = 0
+ 
+    def seal(self, message: dict) -> dict:
+        body = json.dumps(message, allow_nan=False)
+        frame = {"body": body, "mac": _mac(self._key, self._out, self._send_seq, body)}
+        self._send_seq += 1
+        return frame
+ 
+    def open(self, frame) -> dict:
+        body = frame.get("body") if isinstance(frame, dict) else None
+        mac = frame.get("mac") if isinstance(frame, dict) else None
+        if not isinstance(body, str) or not isinstance(mac, str) or not mac.isascii():
+            raise AuthError("unsigned or malformed message")
+        if not hmac.compare_digest(mac, _mac(self._key, self._in, self._recv_seq, body)):
+            raise AuthError("bad MAC, replay or reorder")
+        message = json.loads(body)
+        if not isinstance(message, dict):
+            raise AuthError("message is not an object")
+        self._recv_seq += 1
+        return message
+ 
 
 # ________________________
 # MEMORY HANDLER PRIMITIVES
@@ -12578,9 +12662,21 @@ class AgentDistributedInference:
         self.socket_owners = {}
 
         self.pending_requests = {}  # request_id -> Future
-        self.request_lock = threading.Lock()        
+        self.request_lock = threading.Lock()   
+
+        self.peer_links = {}  # peer_id -> outbound lock and reconnect state
+        self.links_guard = threading.Lock()
+        self.idle_timeout = 300  # seconds an inbound connection may stay quiet     
 
     # ============ SECURITY FEATURES ============
+    def configure_peers(self, node_id, peer_keys, peer_addresses=None, peer_levels=None):
+        """peer_keys: {peer_id: 32+ byte key shared with that peer only}.
+        peer_addresses: {(host, port): peer_id} for outgoing connections.
+        peer_levels: {peer_id: TrustLevel}; STANDARD if not listed."""
+        self.node_id = node_id
+        self.peer_keys = dict(peer_keys)
+        self.peer_addresses = dict(peer_addresses or {})
+        self.peer_levels = dict(peer_levels or {})
 
     def _check_ip_access(self, ip: str) -> bool:
         """
@@ -12910,6 +13006,235 @@ class AgentDistributedInference:
         logger.info(f"[=] Signing message: {len(message)}")
         return signature
 
+    
+    # ============ OUTBOUND CONNECTIONS ============
+    def _serve_new_peer(self, client, addr):
+        """Runs in its own thread so a slow peer cannot block accept()."""
+        peer_id = None
+        try:
+            try:
+                if self.enable_ssl:
+                    client = self.ssl_context.wrap_socket(client, server_side=True)
+                peer_id = self._authenticate_agent(client)
+            finally:
+                self.handshake_slots.release()
+            if peer_id:
+                self._send_agent_info(client)
+                client.settimeout(self.idle_timeout)
+                self._handle_client(client, addr, peer_id)
+        except Exception as e:
+            logger.warning(f'[-] Connection from {addr} failed: {e}')
+        finally:
+            self.channels.pop(client, None)
+            client.close()
+
+    def _link(self, peer_id):
+        with self.links_guard:
+            return self.peer_links.setdefault(peer_id, {
+                'lock': threading.RLock(), 'wanted': False, 'host': None, 'port': None,
+                'delay': 1, 'next_try': 0.0, 'trust': 1.0, 'failures': 0})
+
+    def connect_to_agent(self, host, port, server_id=None):
+        """Connect once and remember the peer, so later requests can reconnect."""
+        server_id = server_id or self.peer_addresses.get((host, port))
+        if not server_id:
+            logger.warning(f'[-] No peer id configured for {host}:{port}')
+            return None
+        link = self._link(server_id)
+        with link['lock']:
+            link.update(host=host, port=port, wanted=True, delay=1, next_try=0.0)
+            return self._live_socket(server_id)
+
+    def _is_stale(self, sock):
+        # with no request outstanding, a readable socket means EOF or stray bytes
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(sock, selectors.EVENT_READ)
+                return bool(selector.select(0))
+        except (OSError, ValueError):
+            return True
+
+    def _live_socket(self, peer_id, reconnect=True):
+        """Return a usable socket or None. The caller must hold the peer's lock."""
+        link = self._link(peer_id)
+        sock = self.remote_agents.get(peer_id, {}).get('sock')
+        if sock is not None:
+            if not self._is_stale(sock):
+                return sock
+            self._drop_socket(sock)
+        if not (reconnect and link['wanted']) or time.monotonic() < link['next_try']:
+            return None
+        sock = self._open_connection(link['host'], link['port'], peer_id)
+        if sock is None:
+            link['next_try'] = time.monotonic() + link['delay']
+            link['delay'] = min(link['delay'] * 2, 60)
+            return None
+        link.update(delay=1, next_try=0.0)
+        self.remote_agents[peer_id].update(trust=link['trust'], failures=link['failures'])
+        return sock
+
+    def _request(self, peer_id, message, timeout=10):
+        """Send one request and return its reply. One request per peer at a time.
+        Use only for requests that are safe to repeat."""
+        link = self.peer_links.get(peer_id)
+        deadline = time.monotonic() + timeout
+        if link is None or not link['lock'].acquire(timeout=timeout):
+            return None
+        try:
+            for _ in range(2):  # second pass runs on a fresh connection
+                if time.monotonic() >= deadline:
+                    break
+                sock = self._live_socket(peer_id)
+                if sock is None:
+                    break
+                request_id = uuid.uuid4().hex
+                try:
+                    sock.settimeout(max(0.1, deadline - time.monotonic()))
+                except OSError:
+                    self._drop_socket(sock)
+                    continue
+                if not self._send_message(sock, {**message, 'request_id': request_id}):
+                    continue
+                reply = self._receive_message(sock)  # drops the socket on failure
+                if reply is None:
+                    continue
+                if reply.get('request_id') == request_id:
+                    return reply
+                self._drop_socket(sock)  # out of step with the peer
+            return None
+        finally:
+            link['lock'].release()
+
+    def _post(self, peer_id, message):
+        """Best-effort one-way message. Never reconnects or waits long."""
+        link = self.peer_links.get(peer_id)
+        if link is None or not link['lock'].acquire(timeout=1):
+            return False
+        try:
+            sock = self._live_socket(peer_id, reconnect=False)
+            return sock is not None and self._send_message(sock, message)
+        finally:
+            link['lock'].release()
+
+    def _open_connection(self, host, port, server_id=None):
+        """
+        Connect to a peer agent with proper authentication flow.
+        """
+        if host == 'local':
+            print(f"[❌] Cannot connect to 'local'")
+            return None 
+
+        if host in ['127.0.0.1', 'localhost', '0.0.0.0']:
+            # Check if this is our own port
+            if port == self.port or port == 0:
+                print(f"[❌] Rejecting self-connection attempt to {host}:{port}")
+                return None
+
+        agent_id = f"{host}:{port}"
+        print(f'🔗 Attempting to connect to agent: {agent_id}')
+        
+        # Generate a unique ID for this connection attempt
+        connection_id = str(uuid.uuid4())[:8]
+        
+        try:
+            # ========== SECURITY CHECKS ==========
+            # Rate limiting 
+            if not self._check_rate_limit(agent_id):
+                print(f'[❌] Rate limit exceeded for {agent_id}')
+                self._log_security_event('rate_limit_exceeded', 
+                                        {'type': 'connection_attempt', 'agent': agent_id})
+                self.report_failure(agent_id, 'connection_attempt', reason=f'Rate limit exceeded for {agent_id}')
+
+                return None
+            
+            # IP access check
+            if not self._check_ip_access(host):
+                print(f"[-] Connection attempt to blocked IP: {host}")
+                self._log_security_event('connection_blocked', {'ip': host})
+                return None
+
+            # Socket creation
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)    
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024 * 1024)  # 1MB
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1024 * 1024)  # 1MB      
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+            if hasattr(socket, 'TCP_KEEPIDLE'):
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, 10)
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, 5)
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT, 3)
+
+            
+            sock.settimeout(10)
+
+            print(f"[connect_to_agent() SOCKET CREATED] id={id(sock)}")            
+            sock.settimeout(self.connection_timeout)
+            print(f'[==] Connecting to {host}:{port}...')
+            sock.connect((host, port))
+
+            if self.enable_ssl:
+                sock = self.client_ssl_context.wrap_socket(sock, server_hostname=host)
+                print('[==] Socket Connected with SSL Provided!')
+            
+            # ========== MUTUAL AUTHENTICATION ==========
+            server_id = server_id or self.peer_addresses.get((host, port))
+            if not server_id or not self._authenticate_agent(sock, server_id):
+                sock.close()
+                return None
+
+            info = self._receive_message(sock)
+            if not info:
+                sock.close()
+                return None
+
+            # ========== ESTABLISH PEER RELATIONSHIP ==========
+            if info.get('type') == self.MSG_TYPES['AGENT_INFO']:
+                remote_id = server_id  # authenticated, not self-reported
+                
+                query_result = self.query_node._establish_peer_nodes(remote_id)
+                
+                if not query_result:
+                    print(f'[❌] Connection to peer {remote_id} denied by query node.')
+                    self.report_failure(id(self), 'peer_establishment', reason=f'Connection to peer {remote_id} denied')
+                    sock.close()
+                    return None
+
+                print('[===] Connection to peer is permitted')
+                
+                # Store the connection
+                self.remote_agents[remote_id] = {
+                    'sock': sock,
+                    'host': host,
+                    'port': port,
+                    'trust': 1.0,
+                    'last_seen': datetime.now(),
+                    'failures': 0,
+                    'connection_id': connection_id
+                }
+                self.connections.append(sock)
+                
+                print(f"[=✅=] Connected to agent {remote_id} at {host}:{port}")
+                if self.running:
+                    print('[=+=] server is still listening for messages!')
+                return sock
+            else:
+                print(f"[❌] Invalid agent response from {host}:{port}")
+                self.report_failure(id(self), 'authentication', reason=f'Failed authentication from {host}:{port}')                
+                sock.close()
+                return None
+                
+        except socket.timeout:
+            print(f"[❌] Connection timeout to {host}:{port}")
+            return None
+        except ConnectionRefusedError:
+            print(f"[❌] Connection refused by {host}:{port} - server not running?")
+            return None
+        except Exception as e:
+            print(f"[❌] Failed to connect to {host}:{port}: {e}")
+            import traceback
+            traceback.print_exc()
+            return None
+
+
 
 
     def resolve_and_load_ssl(self, cert_filename, key_filename):
@@ -13037,61 +13362,60 @@ class AgentDistributedInference:
         self.trusted_agents[agent_id] = {'token': agent_token, 'added_at': datetime.now()}
         self._log_security_event('trusted_agent_added', {'agent_id': agent_id})
 
-    def _authenticate_agent(self, token, agent_id):
-        print(f'|| Authenticating agent: {agent_id}...')
-        logger.info(f"[==] Authenticating agent: {agent_id}...")
+    def _write_frame(self, sock, obj):
+        data = json.dumps(obj, allow_nan=False).encode('utf-8')
+        sock.sendall(len(data).to_bytes(4, 'big') + data)
 
-        if agent_id in self.highly_trusted_peer:
-            print('[=+=] Agent is authenticated and already verified')
-            return True
+    def _drop_socket(self, sock):
+        self.channels.pop(sock, None)
+        self._remove_dead_socket(sock)
+        try:
+            sock.close()
+        except OSError:
+            pass
+    
 
-        elif token == self.auth_token:
-            print(f"[=✅=] Agent {agent_id} authenticated with SHARED SECRET (FULL trust)")
-            
-            # Add to trusted list with FULL trust if not exists
-            if agent_id not in self.trusted_agents:
-                self._add_trusted_agent(agent_id, token, TrustLevel.FULL, source="shared_secret")
-                return True
+    def _read_frame(self, sock, limit, deadline=None):
+        def read_exact(n):
+            buf = bytearray()
+            while len(buf) < n:
+                if deadline and time.monotonic() > deadline:
+                    raise AuthError('handshake timed out')
+                chunk = sock.recv(min(self.CHUNK_SIZE, n - len(buf)))
+                if not chunk:
+                    raise AuthError('connection closed')
+                buf += chunk
+            return bytes(buf)
+
+        size = int.from_bytes(read_exact(4), 'big')
+        if size > limit:
+            raise AuthError('frame too large')
+        return json.loads(read_exact(size).decode('utf-8'))
+
+    def _authenticate_agent(self, sock, server_id=None):
+        """server_id=None means accepted the connection."""
+        deadline = time.monotonic() + self.connection_timeout
+        send = lambda obj: self._write_frame(sock, obj)
+        recv = lambda: self._read_frame(sock, 4096, deadline)  # small pre-auth limit
+        try:
+            if not self.node_id or not self.peer_keys:
+                raise AuthError('configure_peers() has not been called')
+            if server_id is None:
+                peer_id, session_key = server_handshake(send, recv, self.node_id, self.peer_keys)
             else:
-                # Update trust level if higher
-                current_level = self.trusted_agents[agent_id].get('trust_level', TrustLevel.BASIC)
-                if TrustLevel.FULL > current_level:
-                    self.trusted_agents[agent_id]['trust_level'] = TrustLevel.FULL
-                    print(f"[=] Upgraded trust level to FULL")
-                    self.highly_trusted_peer.append(agent_id)
-                    return True
+                peer_id = server_id
+                session_key = client_handshake(send, recv, self.node_id, server_id,
+                                            self.peer_keys.get(server_id))
+        except (AuthError, OSError, ValueError, RecursionError) as e:
+            self._log_security_event('authentication_failed', {'reason': str(e)})
+            logger.warning(f'[-] Authentication failed: {e}')
+            return None
 
-        elif agent_id in self.trusted_agents:
-            stored_token = self.trusted_agents[agent_id]['token']
-            stored_trust = self.trusted_agents[agent_id].get('trust_level', TrustLevel.BASIC)
-            
-            if stored_token == token:
-                print(f"[✅] Agent {agent_id} authenticated with {stored_trust.name} trust")
-                self.highly_trusted_peer.append(agent_id)
-                return True
-            else:
-                print(f"[❌] Token mismatch for {agent_id}")
-                return False
+        channel = SecureChannel(session_key, is_server=server_id is None)
+        self.channels[sock] = (channel, threading.Lock())
+        self._add_trusted_agent(peer_id, None, TrustLevel.FULL, source='handshake')
+        return peer_id
 
-        else:  
-            auto_add_threshold = getattr(self, 'min_trust_level_for_auto_add', TrustLevel.STANDARD)
-        
-            print(f"[-] Agent {agent_id} not in trusted list")
-            print(f"[=/=] Auto-add threshold: {auto_add_threshold.name}")
-            
-            # Only auto-add if you have high trust in the network
-            if auto_add_threshold == TrustLevel.FULL:
-                # In high-security mode, don't auto-add
-                print(f"[-] Auto-add disabled (requires manual approval)")
-                return False
-            else:
-                # Auto-add with BASIC trust
-                print(f"[+] Auto-adding agent {agent_id} with BASIC trust")
-                self._add_trusted_agent(agent_id, token, TrustLevel.BASIC, source="auto_discovery")
-                return True
-
-            print('[==] Agent is not authenticated! ')
-            return False
 
     def _add_trusted_agent(self, agent_id, token, trust_level=TrustLevel.STANDARD, source="manual"):
         """Add a trusted agent with specified trust level"""
@@ -13237,28 +13561,11 @@ class AgentDistributedInference:
                     client.close()
                     continue
 
-                print(f"📡 Connected to agent at {addr}")
-                auth_msg = self._receive_message(client)
-                if not auth_msg:
-                    print(f"[-] No authentication message from {addr}")
+                if not self.handshake_slots.acquire(blocking=False):
                     client.close()
                     continue
-                                        
-
-                if not self._authenticate_agent(auth_msg.get('token', ''), f"{addr[0]}:{addr[1]}"):
-                    print(f"[-] Authentication failed for agent with address: {addr}")
-                    self._log_security_event('authentication_failed', {'agent': f"{addr[0]}:{addr[1]}"})
-                    self.report_failure(id(self), 'authentication', reason=f'Failed authentication from {addr}')
-                    client.close()
-                    continue
-
-                # Send agent info to identify
-                self._send_agent_info(client)
-                
-                # Start handler thread
-                thread = threading.Thread(target=self._handle_client, args=(client, addr))
-                thread.daemon = True
-                thread.start()
+                threading.Thread(target=self._serve_new_peer, args=(client, addr),
+                                    daemon=True).start()
 
             except socket.timeout:
                 continue 
@@ -13269,7 +13576,8 @@ class AgentDistributedInference:
                     traceback.print_exc()
                     self.report_failure(id(self), 'processing', reason=f'{e}')
                                         
-                break
+                continue
+    
     
     def _send_agent_info(self, client):
         info = {
@@ -13287,6 +13595,9 @@ class AgentDistributedInference:
 
     def stop_server(self):
         self.running = False   
+        for link in list(self.peer_links.values()):
+            link['wanted'] = False
+
         # Close all connections
         for conn in self.connections:
             try:    
@@ -13459,17 +13770,16 @@ class AgentDistributedInference:
 
     
     def disconnect_agent(self, agent_id):
-        if agent_id in self.remote_agents:
-            try:
-                self._send_message(self.remote_agents[agent_id]['sock'], 
-                                  {'type': self.MSG_TYPES['DISCONNECT']})
-                self.remote_agents[agent_id]['sock'].close()
-
-                print(f'[===] Removing Agent id: {agent_id}')
-                del self.remote_agents[agent_id]
-            except:
-                pass
-            print(f"🔌 Disconnected from agent {agent_id}")
+        """Deliberate disconnect: no automatic reconnect afterwards."""
+        link = self.peer_links.get(agent_id)
+        if link is None:
+            return
+        link['wanted'] = False
+        with link['lock']:
+            sock = self.remote_agents.get(agent_id, {}).get('sock')
+            if sock is not None:
+                self._send_message(sock, {'type': self.MSG_TYPES['DISCONNECT']})
+                self._drop_socket(sock)
 
     def _sanitize_structured(self, data, amount=1000):
         """Recursively sanitize strings inside structures"""
@@ -13801,7 +14111,22 @@ class AgentDistributedInference:
                         msg['retry_count'] = msg.get('retry_count', 0) + 1
                         self.outgoing_queue.append(msg)
             else:
-                time.sleep(0.01)     
+                time.sleep(0.01)    
+
+    def request_prediction_direct(self, agent_id, text, timeout=5):
+            return self.request_prediction_method(agent_id, text, timeout)
+    
+    
+    async def request_prediction_async(self, agent_id: Any, text: Any, timeout: float = 30.0, callback: Optional[Callable] = None):
+        # the blocking socket work runs in a thread so the event loop stays free
+        return await asyncio.to_thread(self.request_prediction_method, agent_id, text, timeout)
+
+
+    def request_prediction_batch(self, agent_id: str, texts, timeout: float = 30.0) -> List[Any]:
+        # one connection carries one request at a time; timeout applies to each text
+        return [self.request_prediction_method(agent_id, text, timeout) for text in texts]
+
+        
 
     
     def _start_health_checker(self):
@@ -13850,6 +14175,8 @@ class AgentDistributedInference:
         # Graceful shutdown.
         logger.info("[=] Shutting down AgentDistributedInference...")
         self.running = False
+        for link in list(self.peer_links.values()):
+            link['wanted'] = False
 
         try:
             loop = asyncio.get_event_loop()
@@ -13899,50 +14226,20 @@ class AgentDistributedInference:
 
 
     def _send_message(self, sock, message):
-        # Send message with signature and DOES NOT modify original
-        if sock is None:
-            print(f"[==] Send error: socket is None")
+        entry = self.channels.get(sock)
+        if entry is None:
+            logger.warning('[-] Refusing to send on an unauthenticated socket')
             return False
-            
-        # ✅ Check if socket is still connected
+        channel, lock = entry
         try:
-            sock.getpeername()
-        except (socket.error, OSError, AttributeError) as e:
-            print(f"[==] Send error: socket is dead - {e}")
-            # Remove dead socket from remote_agents
-            self._remove_dead_socket(sock)
-            return False     
-
-        try:
-            msg_to_send = message.copy()  # ← Important: Copy!
-
-            msg_to_send = self._encode_arrays_for_wire(msg_to_send)
-            # Add signature to the copy
-            msg_to_send['signature'] = self._sign_message(msg_to_send)
-
-            sorted_msg = {k: msg_to_send[k] for k in sorted(msg_to_send.keys())}
-
-            print(f'[==] Sending message, Total: {len(sorted_msg)}')   
-            data = json.dumps(sorted_msg, default=str).encode('utf-8')
-            sock.sendall(len(data).to_bytes(4, 'big'))
-            bytes_sent = 0
-            while bytes_sent < len(data):
-                chunk = data[bytes_sent:bytes_sent + self.CHUNK_SIZE]
-                sock.sendall(chunk)
-                bytes_sent += len(chunk)
-                # Small delay to prevent buffer overflow
-                if len(chunk) == self.CHUNK_SIZE:
-                    time.sleep(0.001)
-              
-            print(f'[==] Message sent successfully')
-            logger.info(f"[=] Message sent successfully: {sorted_msg}")
+            # seal and send under one lock so sequence numbers leave in order
+            with lock:
+                self._write_frame(sock, channel.seal(self._encode_arrays_for_wire(message)))
             return True
         except Exception as e:
-            print(f"[==] Send error: {e}")
-            traceback.print_exc()
-            self._remove_dead_socket(sock)
+            logger.error(f'[-] Send error: {e}')
+            self._drop_socket(sock)
             return False
-
 
     def _remove_dead_socket(self, sock):
         """Remove dead socket from remote_agents"""
@@ -14507,123 +14804,54 @@ class AgentDistributedInference:
         
         return {'type': 'ack', 'status': 'trust_updated'}
 
-
     # ============ REQUEST SENDING METHODS ============       
     def request_prediction_method(self, agent_id, text, timeout=5):
         if agent_id == 'local':
-            result = self.pipeline.predict_single(text)
-            return result
+            return self.pipeline.predict_single(text)
+        reply = self._request(agent_id, {'type': self.MSG_TYPES['PREDICT_REQUEST'], 'text': text}, timeout)
+        if reply and reply.get('type') == self.MSG_TYPES['PREDICT_RESPONSE']:
+            return reply
+        return None
 
-        if agent_id not in self.remote_agents:
-            print(f"Agent {agent_id} not connected")
-            return None
-        
-        sock = self.remote_agents[agent_id]['sock']
-        request_id = str(uuid.uuid4())[:8]
-            
-        message = {
-            'type': self.MSG_TYPES['PREDICT_REQUEST'],  # 1
-            'text': text,
-            'request_id': request_id,  # ← Add request ID!
-            'token': self.auth_token,
-            'timestamp': time.time()
-        }
-                
-        try:
-            sock.settimeout(timeout)
-            self._send_message(sock, message)
-            response = self._receive_message(sock)
-            sock.settimeout(None)
-            
-            if response and response.get('type') == self.MSG_TYPES['PREDICT_RESPONSE']:
-                return response
-            return None
-        except Exception as e:
-            print(f"Request failed for {agent_id}: {e}")
-            return None
     
     def request_ensemble_vote(self, agent_id, text, timeout=5):
-        if agent_id not in self.remote_agents:
-            return None
-        
-        sock = self.remote_agents[agent_id]['sock']
-        message = {
-            'type': self.MSG_TYPES['ENSEMBLE_VOTE_REQUEST'],
-            'text': text
-        }
-        
-        try:
-            sock.settimeout(timeout)
-            self._send_message(sock, message)
-            response = self._receive_message(sock)
-            sock.settimeout(None)
-            
-            if response and response.get('type') == self.MSG_TYPES['ENSEMBLE_VOTE_RESPONSE']:
-                return response['prediction'], response['text']
-            return None, None
-        except Exception as e:
-            print(f"[-] Vote request failed: {e}")
-            return None, None
+        """Returns (prediction, vote); vote holds prediction, confidence, trust_score."""
+        reply = self._request(agent_id, {'type': self.MSG_TYPES['ENSEMBLE_VOTE_REQUEST'], 'text': text}, timeout)
+        if reply and reply.get('type') == self.MSG_TYPES['ENSEMBLE_VOTE_RESPONSE'] and 'error' not in reply:
+            return reply['prediction'], reply
+        return None, None
+
     
     def sync_memory_with_agent(self, agent_id, memory_name, timeout=10):
-        if agent_id not in self.remote_agents:
-            return None
-        
-        sock = self.remote_agents[agent_id]['sock']
-        message = {
-            'type': self.MSG_TYPES['MEMORY_SYNC_REQUEST'],
-            'memory_name': memory_name,
-            'peer_type': 'external'
-        }
-        
-        try:
-            sock.settimeout(timeout)
-            self._send_message(sock, message)
-            response = self._receive_message(sock)
-            sock.settimeout(None)
-            
-            if response and response.get('type') == self.MSG_TYPES['MEMORY_SYNC_RESPONSE']:
-                return response.get('data', {})
-            return None
-        except Exception as e:
-            print(f"Memory sync failed: {e}")
-            return None
+        reply = self._request(agent_id, {'type': self.MSG_TYPES['MEMORY_SYNC_REQUEST'],
+                                            'memory_name': memory_name}, timeout)
+        if reply and reply.get('type') == self.MSG_TYPES['MEMORY_SYNC_RESPONSE'] and 'error' not in reply:
+            return reply.get('data', {})
+        return None
+
     
     def report_failure(self, agent_id, task_type, reason="unknown"):
-        report = {
-            'type': self.MSG_TYPES['FAILURE_REPORT'],
-            'failed_agent': agent_id,
-            'task_type': task_type,
-            'reason': reason,
-            'timestamp': time.time()
-        }
-        
-        # Send to all other agents
-        for other_id, agent_info in list(self.remote_agents.items()):
+        report = {'type': self.MSG_TYPES['FAILURE_REPORT'], 'failed_agent': agent_id,
+                    'task_type': task_type, 'reason': reason, 'timestamp': time.time()}
+        for other_id in list(self.peer_links):
             if other_id != agent_id:
-                self._send_message(agent_info['sock'], report)
+                self._post(other_id, report)
+
     
     def broadcast_ping(self):
-        # Check which agents are still alive
+        # also reconnects wanted peers that dropped, subject to backoff
         alive_agents = []
-        for agent_id, agent_info in list(self.remote_agents.items()):
-            try:
-                sock = agent_info['sock']
-                self._send_message(sock, {'type': self.MSG_TYPES['PING']})
-                response = self._receive_message(sock)
-                if response and response.get('type') == self.MSG_TYPES['PONG']:
-                    alive_agents.append(agent_id)
-                    agent_info['last_seen'] = datetime.now()
-                else:
-                    # Agent dead, remove
-                    print(f'[===] Removing Agent id: {agent_id}')                    
-                    del self.remote_agents[agent_id]
-            except:
-                print(f'[===] Removing Agent id: {agent_id}')                
-                del self.remote_agents[agent_id]
-        
+        for agent_id, link in list(self.peer_links.items()):
+            if not link['wanted']:
+                continue
+            reply = self._request(agent_id, {'type': self.MSG_TYPES['PING']}, timeout=5)
+            if reply and reply.get('type') == self.MSG_TYPES['PONG']:
+                alive_agents.append(agent_id)
+                if agent_id in self.remote_agents:
+                    self.remote_agents[agent_id]['last_seen'] = datetime.now()
         return alive_agents
     
+   
     # ============ LOCAL PEER (DATABASE) METHODS ============
     
     def sync_with_local_peer(self, memory_name):
@@ -17742,8 +17970,8 @@ class IntegratedPipeline:
                             print('=== Checking network status with broadcast ping... ===')
                             alive_agents = distributed_a.broadcast_ping()  
                             if alive_agents:
-                                print(f'[+] Alive agents: {alive_agents} identified, requesting ensemble votes...')                          
-                                for agent_id in distributed_a.remote_agents:
+                                print(f'[+] Alive agents: {alive_agents} identified, requesting ensemble votes...')   
+                                for agent_id in list(distributed_a.remote_agents):
                                     peer_probs, vote = distributed_a.request_ensemble_vote(agent_id, intent)
                                     if vote:
                                         votes.append(vote)
@@ -17756,7 +17984,7 @@ class IntegratedPipeline:
                                             if vote["confidence"] > self.confidence_threshold:
                                                 for i in range(len(probs)):
                                                     probs = probs[i] * (1.0 + vote["trust_score"] * vote["confidence"])
-                                                probs = probs.copy() / np.sum(probs) # Normalize after adjustment
+                                                probs = probs.copy() / np.sum(probs) # Normalize after adjustment                       
                                 else:
                                     print(f'[-] No alive agents found, Total: {alive_agents} Agent found. Using local prediction only.')
                                     probs = self.distribution._handle_peer_agent_request(probs, self_attn_weights, input_ids, type='ExternalPeer', agreement=agreement)
@@ -26693,6 +26921,22 @@ class ConsecutivePeerAgent:
         except Exception as e:
             print(f"[ConsecutivePeerAgent] Send error: {e}")
             return False
+
+    def configure_peers(self, node_id, peer_keys, peer_addresses=None, rule_peers=None):
+        """peer_keys: {peer_id: 32+ byte key shared with that peer only}.
+        peer_addresses: {(host, port): peer_id}; these hosts are also allowed in.
+        rule_peers: ids allowed to send test_titles/label_map/rules, which can
+        influence the model. Everyone else may send plain text only."""
+        self.node_id = node_id
+        self.peer_keys = dict(peer_keys)
+        self.peer_addresses = dict(peer_addresses or {})
+        self.rule_peers = set(rule_peers)
+        for host, _ in self.peer_addresses:
+            try:
+                self.allowed_ips.add(socket.gethostbyname(host))
+            except OSError:
+                print(f'[ConsecutivePeerAgent] Cannot resolve {host}')
+
             
     def _encode_arrays_for_wire(self, obj):
         """
@@ -26952,163 +27196,87 @@ class ConsecutivePeerAgent:
         """
         Ensemble prediction: local first, then ask peers if confidence is low.
         """
-        print(f"[ConsecutivePeerAgent] Starting ensemble prediction with port {self.port}!")
-        print(f'[ConsecutivePeerAgent] Peer Addresses: {peer_addresses}')
-        
-        # Step 1: Local prediction
-        local_result = await self.predict_local(text)
-        print(f"[ConsecutivePeerAgent] Local: {local_result['prediction']} ({local_result['confidence']:.1%})")
-        
-        best_result = local_result
-        
-        # Step 2: If low confidence, asking peers
-        if local_result['confidence'] < confidence_threshold and peer_addresses or peer_addresses:
-            if local_result['confidence'] < confidence_threshold:
-                print(f"[ConsecutivePeerAgent] Low confidence, asking {len(peer_addresses)} peers...")
-            else:
-                print(f'[ConsecutivePeerAgent] Verifying answer.., asking {len(peer_addresses)} peers...')
-            
-            peer_results = []
-            for host, port in peer_addresses:
-                result = await self.request_peer_prediction(host, port, text, timeout=60)
-                if result:
-                    peer_results.append(result)
+        print(f"[ConsecutivePeerAgent] Starting ensemble prediction...")
 
-                    print(f"[ConsecutivePeerAgent] Peer {host}:{port}: {result['prediction']} ({result['confidence']:.1%})")
-                    print(f"[==] Local result: {local_result['prediction']} With Confidence: {local_result['confidence']}")
-                    print(f'[==] Peer result: {result["prediction"]} With Confidence: {result["confidence"]}')
-
-            if peer_results:
-                best_peer = max(peer_results, key=lambda x: x['confidence']) 
-                if isinstance(peer_results[0], dict):
-                    total_weight = len(peer_addresses) + 1
-                    best_result = best_peer.get('prediction') 
-                    best_confidence = min(best_peer.get('confidence') / total_weight, 1.0)
-                    
-                    print(f"[ConsecutivePeerAgent] Using Ensemble prediction result is: {best_result} || With Confidence: ({best_confidence:.1%})")
-                    self.stats['predictions'] += 1
-
-                    return best_peer  
-
-                if best_peer['confidence'] > local_result['confidence']:
-                    best_result = best_peer
-                    print(f"[ConsecutivePeerAgent] Using peer result: {best_peer['prediction']} || Confidence: ({best_peer['confidence']:.1%})")
-        else:
-            print('[ConsecutivePeerAgent] Skipping Ensemble prediction... Peer address is None or empty')
-            return best_result
-
+        best = await self.predict_local(text)
+        if best['confidence'] < confidence_threshold:
+            print(f'[ConsecutivePeerAgent] Low confidence, asking {len(peer_addresses or [])} peers...')
+        for host, port in peer_addresses or []:
+            result = await self.request_peer_prediction(host, port, text, timeout=60)
+            if result and result['confidence'] > best['confidence']:
+                best = result
         self.stats['predictions'] += 1
-        return best_result
+        return best
+        
     
-
     def start_server(self):
-        """Start server to accept peer connections"""
-        
+        if self.running:
+            return
+        if not self.node_id or not self.peer_keys:
+            print('[ConsecutivePeerAgent] Server not started: call configure_peers() first')
+            return
+        server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.bind(('0.0.0.0', self.port))
+        server.listen(16)
+        server.settimeout(1.0)
+        self.server_socket, self.running = server, True
+
         def server_loop():
-            self.server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            self.server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            self.server_socket.bind(('0.0.0.0', self.port))
-            self.server_socket.settimeout(1.0)           
-            self.server_socket.listen(5)
-
-            if self.pipeline.distribution.enable_ssl and self.pipeline.distribution.ssl_context:
-                self.pipeline.distribution.ssl_context.check_hostname = False
-                self.server_socket = self.pipeline.distribution.ssl_context.wrap_socket(self.server_socket, server_side=True)
-
-            self.running = True
-            
-            print(f"[ConsecutivePeerAgent] Server listening on port {self.port}!")
-            
-            while self.running:
+            while self.running and self.server_socket is server:
                 try:
-                    client, addr = self.server_socket.accept()
-                    
-                    # Check IP
-                    if addr[0] not in self.allowed_ips:
-                        print(f"[ConsecutivePeerAgent] Rejected connection from {addr}")
-                        client.close()
-                        continue
-                    
-                    # Handle in thread
-                    thread = threading.Thread(target=self._handle_client, args=(client, addr))
-                    thread.daemon = True
-                    thread.start()
+                    client, addr = server.accept()
                 except socket.timeout:
-                    continue                         
-                except Exception as e:
+                    continue
+                except OSError as e:
                     if self.running:
-                            print(f"[ConsecutivePeerAgent] Server error: {e}")
-            try:
-                self.server_socket.close()
-            except:
-                pass
-            
-        print("[ConsecutivePeerAgent] Server Successfully Stopped listening !")
-        
-        thread = threading.Thread(target=server_loop, daemon=True)
-        thread.start()
+                        print(f'[ConsecutivePeerAgent] Server error: {e}')
+                        time.sleep(0.5)
+                    continue
+                if addr[0] not in self.allowed_ips or not self._handshake_slots.acquire(blocking=False):
+                    client.close()
+                    continue
+                threading.Thread(target=self._handle_client, args=(client, addr), daemon=True).start()
+            server.close()
+
+        threading.Thread(target=server_loop, daemon=True).start()
+        print(f'[ConsecutivePeerAgent] Server listening on port {self.port}')
 
 
     def _handle_client(self, client, addr):
         # Handle incoming peer connection
-        print(f"[ConsecutivePeerAgent] Client connected from {addr}")
-        
+        dist = self.pipeline.distribution
         try:
-            # Authenticate
-            if addr[0] in ['127.0.0.1', 'localhost', 'local'] and addr[1] == self.port:
-                print(f"[❌] Client is self, ignoring...")
-                client.close()
-                return   
-
-            auth_msg = self._receive_message(client)
-
-            if not auth_msg:
-                print(f"[ConsecutivePeerAgent] No authentication message from peer {addr}")
-                client.close()
-                return
-
-
-            if not auth_msg or auth_msg.get('type') != 'auth':
-                print(f"[ConsecutivePeerAgent] Auth failed from {addr}")
-                client.close()
-                return
-            
-            if auth_msg.get('token') != self.secret_key:
-                print(f"[ConsecutivePeerAgent] Invalid token from {addr}")
-                client.close()
-                return
-            
-            # Send auth response
-            self._send_message(client, {'type': 'auth_response', 'status': 'ok'})
-            
-            # Handle prediction requests
+            try:
+                client.settimeout(10)
+                if dist.enable_ssl:
+                    client = dist.ssl_context.wrap_socket(client, server_side=True)
+                deadline = time.monotonic() + 10
+                service_id, session_key = server_handshake(
+                    lambda m: dist._write_frame(client, m),
+                    lambda: dist._read_frame(client, 4096, deadline),
+                    self.SERVICE + self.node_id, self.peer_keys)
+            finally:
+                self._handshake_slots.release()
+            channel = SecureChannel(session_key, is_server=True)
+            client.settimeout(self.IDLE_TIMEOUT)
+            with self._lock:
+                self._inbound.add(client)
             while self.running:
-                message = self._receive_message(client)
+                message = self._receive(client, channel)
                 if message is None:
                     break
-                
-                if message.get('type') == 'predict':
-                    text = message.get('text', '')
-                    print(f"[ConsecutivePeerAgent] Received prediction request!")
-                    
-                    # Use local prediction
-                    result = asyncio.run(self.predict_local(text))
-                    
-                    response = {
-                        'type': 'predict_response',
-                        'prediction': result['prediction'],
-                        'confidence': result['confidence']
-                    }
-                    self._send_message(client, response)
-                    
-                elif message.get('type') == 'ping':
-                    self._send_message(client, {'type': 'pong'})
-                    
+                response = self._serve_request(message, service_id)
+                response['request_id'] = message.get('request_id')
+                if not self._send(client, channel, response):
+                    break
         except Exception as e:
-            print(f"[ConsecutivePeerAgent] Client handler error: {e}")
+            print(f'[ConsecutivePeerAgent] Connection from {addr} failed: {e}')
         finally:
+            with self._lock:
+                self._inbound.discard(client)
             client.close()
-            print(f"[ConsecutivePeerAgent] Client disconnected from {addr}")
+
 
 
     def stop_server(self):
@@ -27264,6 +27432,13 @@ class CohesiveAgentDeployment:
         self.local_ips = self._get_local_ips()  # Get local IPs for discovery filtering
         self._connecting_to = set()
         self.consecutive_peer_config = consecutive_peer_config if consecutive_peer_config else "consecutive_peers.json"
+
+    def peer_configure(self, node_id, peer_keys, peer_addresses=None, rule_peers=None):
+        self._peer_agent.configure_peers(
+        node_id, peer_keys,
+        peer_addresses=peer_addresses,
+        rule_peers=rule_peers)   # only if node-b may send test_titles/rules
+        
 
     def _get_local_ips(self) -> List[str]:
         # Get all local IP addresses for this machine
@@ -27827,66 +28002,22 @@ class CohesiveAgentDeployment:
         """
         Simple request to a single peer.
         """
-        info = self.pipeline.distribution.remote_agents.get(agent_id)
-        if not info:
-            return None
-        
-        sock = info.get('sock')
-        if not sock:
-            return None
-        
-        # Prepare message
-        print('[==] Preparing Message...')
+        distribution = self.pipeline.distribution
+        message = {'type': distribution.MSG_TYPES['PREDICT_REQUEST']}
         if isinstance(texts, dict) and 'test_titles' in texts:
-            message = {
-                'type': self.pipeline.distribution.MSG_TYPES['PREDICT_REQUEST'],
-
-                'payload': {
-                    'test_titles': texts.get('test_titles'),
-                    'label_map': texts.get('label_map'),
-                    'rules': texts.get('rules'),
-                    'use_transformer': texts.get('use_transformer', True)
-                },
-                'token': self.get_api_key()
-            }
+            # top level, where the server's handler reads these fields
+            for key in ('test_titles', 'label_map', 'rules'):
+                message[key] = texts.get(key)
         else:
-            text = texts[0] if isinstance(texts, list) else str(texts)
-            message = {
-                'type': self.pipeline.distribution.MSG_TYPES['PREDICT_REQUEST'],
-                'text': text,
-                'token': self.get_api_key(),
-                'timestamp': time.time()
+            message['text'] = texts[0] if isinstance(texts, list) else str(texts)
+
+        response = distribution._request(agent_id, message, timeout=10)
+        if response and response.get('type') == distribution.MSG_TYPES['PREDICT_RESPONSE']:
+            return {
+                'prediction': response.get('prediction'),
+                'confidence': response.get('confidence', 0)
             }
-        
-        try:
-            sock.settimeout(10)
-            # Add this before sending
-            try:
-                sock.getpeername()  # Test if socket is still alive
-                print('[=] Socket still present!')
-            except:
-                print(f"[=] Socket to {agent_id} is dead")
-                return None   
-
-            self.pipeline.distribution._send_message(sock, message)
-
-            print('[==] Successfully send prediction message!')
-            response = self.pipeline.distribution._receive_message(sock)
-            sock.settimeout(20)
-            
-            if response and response.get('type') == 2:
-                print(f'[=+=] Got response from peer: {response}')
-                return {
-                    'prediction': response.get('prediction'),
-                    'confidence': response.get('confidence', 0)
-                }
-            else:
-                print('[-] No response from peer.')
-            return None
-            
-        except Exception as e:
-            print(f'[=] Error asking peer {agent_id}: {e}')
-            return None
+        return None
 
 
     def _is_server_listening(self) -> bool:
